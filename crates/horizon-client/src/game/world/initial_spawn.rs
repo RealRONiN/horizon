@@ -28,7 +28,7 @@ use horizon_world::{
 struct Columns<'a, 'r> {
     world: &'a World,
     properties: &'a Properties,
-    binding: &'a BlockCollisionRegistry<'r>,
+    binding: &'r BlockCollisionRegistry,
     has_ceiling: bool,
     /// `ChunkGenerator.getSpawnHeight` (64 for the vanilla generators).
     spawn_height: i32,

@@ -485,11 +485,11 @@ impl ArrowState {
     }
 }
 /// The blocks, fluids and weather an arrow flies through.
-pub struct ArrowScene<'a, 'r> {
+pub struct ArrowScene<'a> {
     pub world: &'a World,
     pub registry: &'a horizon_world::registry::BlockRegistry,
     pub facts: &'a BlockFacts,
-    pub collision: &'a BlockCollisionRegistry<'r>,
+    pub collision: &'a BlockCollisionRegistry,
     pub fluids: &'a FluidResources,
     /// The loop context of the side that ticks the arrow, for the movement hooks.
     pub loop_context: &'a horizon_world::native_load_context::LoopContext,
@@ -532,7 +532,7 @@ impl CanHarmPlayer for () {
         true
     }
 }
-impl ArrowScene<'_, '_> {
+impl ArrowScene<'_> {
     pub fn block(&self, p: BlockPos) -> BlockStateId {
         self.world.block(p.x, p.y, p.z)
     }
@@ -679,7 +679,7 @@ impl ArrowScene<'_, '_> {
 pub fn clip_block_stop(
     world: &World,
     facts: &BlockFacts,
-    collision: &BlockCollisionRegistry<'_>,
+    collision: &BlockCollisionRegistry,
     from: Vec3,
     movement: Vec3,
 ) -> Option<(Vec3, BlockPos, [i32; 3])> {
@@ -691,7 +691,7 @@ pub fn clip_block_stop(
 pub fn clip_block_hit(
     world: &World,
     facts: &BlockFacts,
-    collision: &BlockCollisionRegistry<'_>,
+    collision: &BlockCollisionRegistry,
     from: Vec3,
     movement: Vec3,
 ) -> Option<(Vec3, BlockPos, [i32; 3])> {
@@ -990,10 +990,10 @@ pub fn finish_entity_hit(p: &mut Projectile, scene: &ArrowScene, outcome: Entity
     p.arrow = Some(st);
     keep
 }
-struct Ticker<'p, 's, 'a, 'r> {
+struct Ticker<'p, 's, 'a> {
     p: &'p mut Projectile,
     st: &'s mut ArrowState,
-    scene: &'s ArrowScene<'a, 'r>,
+    scene: &'s ArrowScene<'a>,
     client: bool,
     /// The owner's root-vehicle tree: refused as a hit until `left_owner`,
     /// and its boxes swept for `checkLeftOwner`.
@@ -1002,7 +1002,7 @@ struct Ticker<'p, 's, 'a, 'r> {
     /// It went through a portal this tick: the rest of its tick is the other level's.
     left_level: bool,
 }
-impl Ticker<'_, '_, '_, '_> {
+impl Ticker<'_, '_, '_> {
     fn position(&self) -> Vec3 {
         self.p.position
     }
@@ -1598,7 +1598,7 @@ impl Ticker<'_, '_, '_, '_> {
         }
     }
 }
-impl ArrowScene<'_, '_> {
+impl ArrowScene<'_> {
     /// `Entity.isInRain`: at the feet or the top of the arrow-sized box.
     pub fn in_rain(&self, at: Vec3) -> bool {
         let p = BlockPos::containing(at);
@@ -1846,7 +1846,7 @@ impl ArrowScene<'_, '_> {
         bounds(from).collided_along_vector(to.subtract(from), &[b])
     }
 }
-impl FluidHeightWorld for &ArrowScene<'_, '_> {
+impl FluidHeightWorld for &ArrowScene<'_> {
     type Error = Error;
     fn fluid(&mut self, p: [i32; 3]) -> Result<FluidState, Error> {
         Ok(self
@@ -1929,12 +1929,12 @@ impl FluidMembership for Tags {
     }
 }
 type Error = Box<dyn std::error::Error>;
-impl FluidMembership for Ticker<'_, '_, '_, '_> {
+impl FluidMembership for Ticker<'_, '_, '_> {
     fn fluid_in_tag(&self, kind: FluidKind, tag: FluidTagId) -> bool {
         Tags.fluid_in_tag(kind, tag)
     }
 }
-impl CurrentTarget for Ticker<'_, '_, '_, '_> {
+impl CurrentTarget for Ticker<'_, '_, '_> {
     type Error = Error;
     fn is_player_class(&self) -> bool {
         false
@@ -1951,7 +1951,7 @@ impl CurrentTarget for Ticker<'_, '_, '_, '_> {
         Ok(())
     }
 }
-impl FluidInteractionWorld for Ticker<'_, '_, '_, '_> {
+impl FluidInteractionWorld for Ticker<'_, '_, '_> {
     type Error = Error;
     type Chunk = ();
     fn interaction_box(&mut self) -> Result<Option<Aabb>, Error> {
@@ -2001,7 +2001,7 @@ impl FluidInteractionWorld for Ticker<'_, '_, '_, '_> {
         })
     }
 }
-impl EntityFluidTickWorld for Ticker<'_, '_, '_, '_> {
+impl EntityFluidTickWorld for Ticker<'_, '_, '_> {
     /// `AbstractArrow.isPushedByFluid`: not when stuck.
     fn is_pushed_by_fluid(&mut self) -> Result<bool, Error> {
         Ok(!self.st.in_ground)
@@ -2014,7 +2014,7 @@ impl EntityFluidTickWorld for Ticker<'_, '_, '_, '_> {
         Ok(())
     }
 }
-impl FluidHeightWorld for Ticker<'_, '_, '_, '_> {
+impl FluidHeightWorld for Ticker<'_, '_, '_> {
     type Error = Error;
     fn fluid(&mut self, p: [i32; 3]) -> Result<FluidState, Error> {
         Ok(self
@@ -2027,7 +2027,7 @@ impl FluidHeightWorld for Ticker<'_, '_, '_, '_> {
         Ok(self.scene.fluids.sturdy(state, Direction::Down))
     }
 }
-impl FluidFlowWorld for Ticker<'_, '_, '_, '_> {
+impl FluidFlowWorld for Ticker<'_, '_, '_> {
     type Error = Error;
     type Block = BlockStateId;
     fn fluid(&mut self, p: BlockPos) -> Result<FluidState, Error> {
@@ -2052,7 +2052,7 @@ impl FluidFlowWorld for Ticker<'_, '_, '_, '_> {
     }
 }
 /// `Entity.doWaterSplashEffect` with the arrow's own random.
-impl WaterSplashWorld for Ticker<'_, '_, '_, '_> {
+impl WaterSplashWorld for Ticker<'_, '_, '_> {
     type Error = Error;
     type Entity = ();
     type Sound = ();
