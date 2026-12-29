@@ -90,8 +90,9 @@ impl StructureType for Orchard {
         assert_eq!(pool.fallback, "minecraft:empty");
         assert_eq!(
             pool.elements.iter().map(|e| e.1).collect::<Vec<_>>(),
-            [2, 5]
+            [2, 5, 3]
         );
+        let carried = pool.elements[2].0.clone();
         let bare = pool.elements[0].0.clone();
         assert_eq!(
             bare.data.get(&"kind".into()),
@@ -125,6 +126,12 @@ impl StructureType for Orchard {
             context.add_pool_piece(element, p, mod_api::StructureRotation::Clockwise90, true)?,
             BoundingBox::new(p, p)
         );
+        context.add_pool_piece(
+            carried,
+            [x + 20, 64, z],
+            mod_api::StructureRotation::None,
+            true,
+        )?;
         Some(FoundStructure {
             position,
             pieces: vec![Arc::new(Marker([x + 10, 64, z]))],
@@ -149,7 +156,7 @@ impl StructureType for Orchard {
         context: &mut dyn PieceContext,
         boxes: &[BoundingBox],
     ) -> Result<(), StructureError> {
-        let [x, y, z] = boxes[2].min;
+        let [x, y, z] = boxes.last().unwrap().min;
         assert!(context.place_feature("garden:marker", [x + 2, y, z])?);
         Ok(())
     }
@@ -170,7 +177,12 @@ fn definitions(with_pools: bool) -> StructureRegistry {
                 json!({"fallback":"minecraft:empty","elements":[
                     {"weight":2,"element":{"element_type":"garden:fruit","kind":"bare"}},
                     {"weight":5,"element":{"element_type":"minecraft:feature_pool_element",
-                        "projection":"rigid","feature":"garden:marker"}}
+                        "projection":"rigid","feature":"garden:marker"}},
+                    {"weight":3,"element":{"element_type":"minecraft:single_pool_element",
+                        "location":"garden:room","processors":{"processors":[]},"projection":"rigid",
+                        "horizon:ground_level":7, "horizon:enhanced_terrain_adaptation":{
+                            "kernel_size":2, "kernel_distance":3, "top":"carve", "bottom":"none",
+                            "padding":{"x":2,"z":5}}}}
                 ]})
                 .to_string(),
             ),
@@ -371,6 +383,14 @@ fn registered_jigsaw_is_worker_stable_and_reopens_without_source_pools() {
         graft.get("delegate").unwrap().get("feature"),
         Some(&Tag::String("garden:marker".into()))
     );
+    // The carried single traveled through template_pool -> add_pool_piece.
+    let room = &children[2];
+    assert_eq!(room.get("ground_level_delta"), Some(&Tag::Int(7)));
+    let element = room.get("pool_element").unwrap();
+    assert_eq!(element.get("horizon:ground_level"), Some(&Tag::Int(7)));
+    let terrain = element.get("horizon:enhanced_terrain_adaptation").unwrap();
+    assert_eq!(terrain.get("kernel_distance"), Some(&Tag::Int(3)));
+    assert_eq!(terrain.get("padding").unwrap().get("z"), Some(&Tag::Int(5)));
     let bytes = write_named(
         &NamedTag {
             name: "".into(),

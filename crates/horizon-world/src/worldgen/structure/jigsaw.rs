@@ -164,13 +164,8 @@ impl PoolElement {
         resources: &StructureResources,
         bindings: &FeatureBlockBindings<'_>,
         inherited: Option<Projection>,
-        depth: usize,
+        codec_depth: usize,
     ) -> Result<Self, DecodeError> {
-        // A registered decoder can itself produce a list or another wrapper.
-        // Bound recursion even if it emits its own definition.
-        if depth >= 32 {
-            return Err(DecodeError::Field("pool element nesting"));
-        }
         let kind = value["element_type"].as_str().unwrap_or_default();
         // Prefer a mod's own registered loader over a carried pack's
         // compatibility fallback for that same namespace.
@@ -180,6 +175,11 @@ impl PoolElement {
                 .as_ref()
                 .and_then(|types| types.get(kind))
         {
+            // A decoder can emit itself, even through a list. Count only
+            // decoder expansions, keeping existing data-pack nesting valid.
+            if codec_depth >= 32 {
+                return Err(DecodeError::Field("pool element codec recursion"));
+            }
             let invalid = |e| DecodeError::Registry(format!("{kind}: {e}"));
             let source = match original {
                 Some(tag) => tag.clone(),
@@ -199,7 +199,7 @@ impl PoolElement {
                 resources,
                 bindings,
                 inherited,
-                depth + 1,
+                codec_depth + 1,
             )?;
             return Ok(Self::Custom {
                 source,
@@ -221,7 +221,7 @@ impl PoolElement {
                     resources,
                     bindings,
                     inherited,
-                    depth + 1,
+                    codec_depth,
                 )?
             }
             // YUNG's API's element places what a single element places; its
@@ -284,7 +284,7 @@ impl PoolElement {
                                 resources,
                                 bindings,
                                 Some(p),
-                                depth + 1,
+                                codec_depth,
                             )
                         })
                         .collect::<Result<_, _>>()?,
@@ -315,6 +315,8 @@ impl PoolElement {
                 legacy,
                 projection,
                 waterlogging,
+                enhanced_terrain,
+                ground_level,
                 ..
             } => {
                 let kind = if *legacy {
@@ -338,6 +340,18 @@ impl PoolElement {
                         "ignore_waterlogging"
                     };
                     entries.push(("override_liquid_settings", text(settings)));
+                }
+                // This encoding also supplies manual pool entries to a mod.
+                // Preserve carried placement settings without adding keys to
+                // ordinary vanilla elements.
+                if *ground_level != 1 {
+                    entries.push(("horizon:ground_level", Tag::Int(*ground_level)));
+                }
+                if let Some(terrain) = enhanced_terrain {
+                    entries.push((
+                        "horizon:enhanced_terrain_adaptation",
+                        super::processor::json_to_nbt(&terrain.definition),
+                    ));
                 }
                 Tag::compound(entries)
             }
@@ -1797,6 +1811,18 @@ mod tests {
             Some(&Tag::String(id.into()))
         );
         assert!(matches!(element.resolved(), PoolElement::Empty));
+    }
+
+    #[test]
+    fn nested_carried_elements_do_not_use_the_codec_budget() {
+        let (resources, bindings) = air_resources();
+        let mut element = json!({"element_type":"minecraft:feature_pool_element",
+            "feature":"test:tree", "projection":"rigid"});
+        for _ in 0..32 {
+            element = json!({"element_type":"lithostitched:delegating", "delegate":element});
+        }
+        let element = PoolElement::decode(&element, &resources, &bindings, None).unwrap();
+        assert!(matches!(element, PoolElement::Feature { feature, .. } if feature == "test:tree"));
     }
 
     #[test]

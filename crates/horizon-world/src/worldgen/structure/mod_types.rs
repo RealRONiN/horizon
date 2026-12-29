@@ -112,7 +112,10 @@ mod tests {
     use std::collections::BTreeSet;
 
     /// A type whose every piece is its box: positions it got, in a tag.
-    struct Boxed(Vec<[i32; 3]>);
+    struct Boxed {
+        id: &'static str,
+        offsets: Vec<[i32; 3]>,
+    }
 
     impl ModStructureType for Boxed {
         fn prepare_config(
@@ -133,11 +136,11 @@ mod tests {
         ) -> Option<([i32; 3], Vec<Box<dyn LegacyPiece>>)> {
             let origin = [chunk.x * 16, 64, chunk.z * 16];
             let pieces = self
-                .0
+                .offsets
                 .iter()
                 .map(|&offset| {
                     Box::new(SavedPiece {
-                        id: "testmod:boxed".to_owned(),
+                        id: self.id,
                         min: offset,
                         max: [offset[0] + 1, offset[1] + 1, offset[2] + 1],
                     }) as Box<dyn LegacyPiece>
@@ -158,7 +161,7 @@ mod tests {
                 Some([a[0], a[1], a[2]])
             };
             Some(Box::new(SavedPiece {
-                id: "testmod:boxed".to_owned(),
+                id: self.id,
                 min: int_array("Min")?,
                 max: int_array("Max")?,
             }))
@@ -167,7 +170,7 @@ mod tests {
 
     /// The adapter's saved piece shape: a box that saves and loads back.
     struct SavedPiece {
-        id: String,
+        id: &'static str,
         min: [i32; 3],
         max: [i32; 3],
     }
@@ -176,11 +179,11 @@ mod tests {
             BoundingBox::new(self.min, self.max)
         }
         fn type_name(&self) -> &'static str {
-            Box::leak(self.id.clone().into_boxed_str())
+            self.id
         }
         fn save(&self) -> Option<Compound> {
             use horizon_core::nbt::Tag;
-            let mut tag = super::super::legacy::piece_tag(&self.id, self.bounding_box(), None, 0);
+            let mut tag = super::super::legacy::piece_tag(self.id, self.bounding_box(), None, 0);
             tag.insert("Min".into(), Tag::IntArray(self.min.to_vec()));
             tag.insert("Max".into(), Tag::IntArray(self.max.to_vec()));
             Some(tag)
@@ -202,7 +205,10 @@ mod tests {
         use super::super::start::StructureRegistry;
         let types: ModStructureTypes = BTreeMap::from([(
             "testmod:boxed".to_owned(),
-            Arc::new(Boxed(vec![[0, 0, 0], [8, 0, 8]])) as Arc<dyn ModStructureType>,
+            Arc::new(Boxed {
+                id: "testmod:boxed",
+                offsets: vec![[0, 0, 0], [8, 0, 8]],
+            }) as Arc<dyn ModStructureType>,
         )]);
         let structures = BTreeMap::from([(
             "testmod:tower".to_owned(),
@@ -251,6 +257,77 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn old_piece_keeps_its_loader_when_the_pack_changes_the_structure_type() {
+        use super::super::{
+            StructureResources,
+            start::{StructureRegistry, read_saved_start},
+        };
+        use crate::worldgen::block_feature::FeatureBlockBindings;
+        let types: ModStructureTypes = ["testmod:old", "testmod:new"]
+            .into_iter()
+            .map(|id| {
+                (
+                    id.to_owned(),
+                    Arc::new(Boxed {
+                        id,
+                        offsets: vec![],
+                    }) as Arc<dyn ModStructureType>,
+                )
+            })
+            .collect();
+        let structures = BTreeMap::from([(
+            "testmod:tower".to_owned(),
+            json!({"type":"testmod:new", "biomes":"test:plains"}).to_string(),
+        )]);
+        let defs = StructureRegistry::new(
+            &structures,
+            &BTreeMap::new(),
+            BTreeMap::new(),
+            &|_| Ok(BTreeSet::new()),
+            &types,
+        )
+        .unwrap();
+        let registry = Box::leak(Box::new(crate::registry::BlockRegistry::from_facts_json(
+            br#"{"states":[["air",true,false,"","minecraft:air"],["air",true,false,"","minecraft:cave_air"],["air",true,false,"","minecraft:void_air"]],"defaults":{"minecraft:air":0,"minecraft:cave_air":1,"minecraft:void_air":2}}"#
+                .as_slice(),
+        ).unwrap()));
+        let resources = StructureResources::new(
+            registry,
+            Default::default(),
+            std::path::Path::new("unused"),
+            BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        let bindings = FeatureBlockBindings::new(registry, Default::default()).unwrap();
+        let old = SavedPiece {
+            id: "testmod:old",
+            min: [1, 64, 2],
+            max: [19, 66, 4],
+        };
+        let tag = Tag::compound([
+            ("ChunkX", Tag::Int(0)),
+            ("ChunkZ", Tag::Int(0)),
+            (
+                "Children",
+                Tag::List(vec![Tag::Compound(old.save().unwrap())]),
+            ),
+        ]);
+        let start = with_test_types(&types, || {
+            read_saved_start(
+                0,
+                &defs.structures[0],
+                ChunkPos::new(0, 0),
+                &tag,
+                1,
+                &resources,
+                &bindings,
+            )
+        })
+        .unwrap();
+        assert_eq!(start.save().unwrap().get("Children"), tag.get("Children"));
+    }
+
     /// A piece a type's loader rebuilds comes back with its box and its
     /// type id, as it was saved.
     #[test]
@@ -258,7 +335,10 @@ mod tests {
         use horizon_core::nbt::Tag;
         let types: ModStructureTypes = BTreeMap::from([(
             "testmod:boxed".to_owned(),
-            Arc::new(Boxed(vec![])) as Arc<dyn ModStructureType>,
+            Arc::new(Boxed {
+                id: "testmod:boxed",
+                offsets: vec![],
+            }) as Arc<dyn ModStructureType>,
         )]);
         let ty = &types["testmod:boxed"];
         let mut tag = super::super::legacy::piece_tag(

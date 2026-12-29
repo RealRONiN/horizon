@@ -8,7 +8,6 @@ ids = [
     "method:GenerationContext::template_pool",
     "method:GenerationContext::add_pool_piece",
     "method:PieceContext::place_feature",
-    "method:StructuresRegistrar::add_pool_element_type",
 ]
 why = "Structure types can assemble jigsaws, use weighted template pools, register custom pool elements and place named features with the piece random."
 migrate = "Additive. Existing StructureType and StructurePiece implementations can keep returning their own pieces. When using assemble_jigsaw, return the position it supplies and only list additional pieces."

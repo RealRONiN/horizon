@@ -992,11 +992,11 @@ impl StructureState {
             Some(horizon_core::nbt::Tag::String(s)) => s.to_string_lossy(),
             _ => return None,
         };
-        if let StructureKind::Mod(ty) = &def.kind {
-            // Match the start's registered loader. The prepared config is opaque.
-            if id != ty.id {
-                return None;
-            }
+        // Prefer the definition's own binding. A data pack can change the
+        // structure type while keeping its original piece loader installed.
+        if let StructureKind::Mod(ty) = &def.kind
+            && id == ty.id
+        {
             return ty.ty.load_piece(resources.registry, map).map(Piece::Legacy);
         }
         let vanilla = id.strip_prefix("minecraft:").unwrap_or(&id);
@@ -1005,7 +1005,14 @@ impl StructureState {
         {
             return Some(Piece::Legacy(legacy));
         }
-        super::structure::saved_legacy::read(vanilla, piece, def).map(Piece::Legacy)
+        if let Some(legacy) = super::structure::saved_legacy::read(vanilla, piece, def) {
+            return Some(Piece::Legacy(legacy));
+        }
+        let types = super::structure::mod_types::mod_structure_types();
+        types
+            .get(&*id)?
+            .load_piece(resources.registry, map)
+            .map(Piece::Legacy)
     }
     pub(super) fn set_saved_starts(&self, source: Arc<super::generator::SavedStructureStarts>) {
         let _ = self.saved.set(source);
