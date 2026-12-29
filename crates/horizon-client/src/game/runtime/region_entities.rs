@@ -96,7 +96,7 @@ enum Far {
     /// A mob's attack target.
     Target { mob: u32, uuid: u128 },
     /// A mob's or boat's lead holder (now its `leash_pending`).
-    Leash { entity: u32, uuid: u128 },
+    Leash { mob: u32, uuid: u128 },
 }
 
 /// Entities on their way from one region's game to another's, with what is kept for them.
@@ -617,10 +617,7 @@ fn a3(p: &[f64; 3]) -> Option<(f64, f64)> {
 impl Game<'_> {
     /// Route a mob or boat by its root (bottom vehicle, lead holder or fence knot).
     /// A tree with a player stays here. Unlinked entities go by their own place.
-    fn entity_anchors(
-        &self,
-        pinned_gateway: &FxHashSet<u32>,
-    ) -> FxHashMap<u32, Option<(f64, f64)>> {
+    fn mob_anchors(&self, pinned_gateway: &FxHashSet<u32>) -> FxHashMap<u32, Option<(f64, f64)>> {
         let mut out = FxHashMap::default();
         let mut ridden: FxHashSet<u32> = self
             .lan
@@ -1195,7 +1192,7 @@ impl Game<'_> {
             .filter(|a| owner(a.target_chunk()).is_none())
             .filter_map(|a| a.live_id())
             .collect();
-        let anchors = self.entity_anchors(&gateway_waiting);
+        let anchors = self.mob_anchors(&gateway_waiting);
         // The UUIDs of the mobs other mobs target, read while they are here: a target that leaves is its UUID.
         let mut targeted: Vec<u32> = self
             .mobs
@@ -1455,7 +1452,7 @@ impl Game<'_> {
                 *player = None;
                 *pending = Some(Pending::Uuid(uuid));
                 parcel.far.push(Far::Leash {
-                    entity,
+                    mob: entity,
                     uuid: horizon_client::lan::playerdata::ints_uuid(uuid),
                 });
             }
@@ -1702,7 +1699,7 @@ impl Game<'_> {
                         },
                     );
                 }
-                Far::Leash { entity, uuid } => {
+                Far::Leash { mob: entity, uuid } => {
                     self.regions.crossing.leashes.insert(
                         entity,
                         FarRef {
