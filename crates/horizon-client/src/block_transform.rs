@@ -1121,6 +1121,10 @@ impl Transformers {
         Ok(Self { transformers })
     }
 
+    pub fn contains(&self, id: &str) -> bool {
+        self.transformers.contains_key(id)
+    }
+
     /// `BlockTransformer.transformBlock` without the world writes: the first
     /// transform that allows the clicked face and provides a state, with its
     /// index.
@@ -1133,12 +1137,25 @@ impl Transformers {
         around: &dyn Around,
     ) -> Option<(usize, &'a Transform, BlockState)> {
         let mut rng = LegacyRandom::new(around.random_seed());
+        self.apply_with_random(items, registry, id, face, around, &mut rng)
+    }
+
+    /// A server action uses the level's random stream for state providers.
+    pub fn apply_with_random<'a>(
+        &'a self,
+        items: &Items,
+        registry: &BlockRegistry,
+        id: &str,
+        face: &str,
+        around: &dyn Around,
+        rng: &mut impl RandomSource,
+    ) -> Option<(usize, &'a Transform, BlockState)> {
         self.transformers
             .get(id)?
             .iter()
             .enumerate()
             .filter(|(_, t)| t.allows(face))
-            .find_map(|(i, t)| Some((i, t, t.provider.state(items, registry, around, &mut rng)?)))
+            .find_map(|(i, t)| Some((i, t, t.provider.state(items, registry, around, rng)?)))
     }
 
     /// `HoneycombItem.getWaxed`: the waxed twin of a copper block, found from
