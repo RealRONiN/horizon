@@ -3085,6 +3085,9 @@ enum Job {
     Sample(TileKey),
     /// Summarize the chunk `Shared::observed` holds for this column.
     Observe((i32, i32)),
+    /// A sampling thread took the snapshot work. Keep its place so the
+    /// coordinator still stores edits and answers detail requests in order.
+    Preparing((i32, i32), mpsc::Receiver<Observation>),
     RequestDetail {
         chunks: Vec<(i32, i32)>,
         center: [i32; 2],
@@ -3210,6 +3213,8 @@ struct Shared {
     /// (`horizon_threads::far_terrain_behind`) and, on macOS, come back once
     /// it is in.
     near_loading: AtomicBool,
+    /// Let the frame catch up before helping with more unloaded columns.
+    summaries_backlogged: AtomicBool,
 }
 /// Pops the next far-terrain mesh job from `shared.mesh_jobs`, waiting up to
 /// `poll` when none is ready or meshing is held, and calling `release` only
@@ -3242,13 +3247,36 @@ fn take_mesh_job(
     }
 }
 
+enum SampleJob {
+    Tile(TileKey),
+    Observe((i32, i32), mpsc::Sender<Observation>),
+}
+
+/// A large render distance drop can leave tens of thousands of full-detail
+/// columns drawn until their summaries reach the far tiles. Idle samplers
+/// help the coordinator with the next few, never overtaking a grid sample.
+/// Limit the lookahead even if a slow store holds up the coordinator.
+fn help_observe(jobs: &mut VecDeque<Job>) -> Option<SampleJob> {
+    if jobs.len() <= OBSERVE_AHEAD {
+        return None;
+    }
+    for job in jobs.iter_mut().take(OBSERVE_AHEAD) {
+        if let Job::Observe(key) = *job {
+            let (send, receive) = mpsc::channel();
+            *job = Job::Preparing(key, receive);
+            return Some(SampleJob::Observe(key, send));
+        }
+    }
+    None
+}
+
 /// Pops the next sample job from `shared.jobs`, releasing the queue lock
 /// before calling `release` on a wait return (#19332).
 fn take_sample_job(
     shared: &Shared,
     poll: std::time::Duration,
     mut release: impl FnMut() -> bool,
-) -> Option<TileKey> {
+) -> Option<SampleJob> {
     let mut jobs = shared.jobs.lock().unwrap();
     loop {
         if shared.stop.load(Ordering::Relaxed) {
@@ -3258,7 +3286,13 @@ fn take_sample_job(
             let Some(Job::Sample(key)) = jobs.remove(index) else {
                 unreachable!()
             };
-            return Some(key);
+            return Some(SampleJob::Tile(key));
+        }
+        if !shared.near_loading.load(Ordering::Relaxed)
+            && !shared.summaries_backlogged.load(Ordering::Relaxed)
+            && let Some(job) = help_observe(&mut jobs)
+        {
+            return Some(job);
         }
         let guard = shared.wake.wait_timeout(jobs, poll).unwrap().0;
         drop(guard);
@@ -3293,7 +3327,12 @@ fn take_worker_job(
     // whole queue of samples where no sampling threads take them.
     let other = jobs.iter().position(|job| !matches!(job, Job::Sample(_)));
     Ok(if let Some(index) = other {
-        jobs.remove(index)
+        let job = jobs.remove(index);
+        if matches!(job, Some(Job::Preparing(..))) && jobs.len() > OBSERVE_AHEAD {
+            // An idle sampler can now take another column in the lookahead.
+            shared.wake.notify_one();
+        }
+        job
     } else if !has_samplers {
         jobs.pop_front()
     } else {
@@ -3311,25 +3350,29 @@ fn step_behind(shared: &Shared, behind: &mut bool) {
     }
 }
 
-fn summarize_observed(
-    shared: &Shared,
-    sampler: &mut dyn LodSampler,
-    key: (i32, i32),
-) -> Option<Done> {
-    let observed = shared.observed.lock().unwrap().remove(&key)?;
-    let kinds = shared.kinds.get()?;
-    // Release the snapshot's section handles before I/O or pyramid reduction
-    // extends their lifetime.
-    let columns = {
-        let observed = observed;
-        summarize_sections(observed.min_y, &observed.sections, kinds)
-    };
-    sampler.observed(key, &columns);
-    Some(Done::Observed(
-        key,
-        ReducedColumns::new(columns).warm(shared.detail_widths.load(Ordering::Relaxed)),
-    ))
+struct Observation {
+    columns: Arc<[Column; 256]>,
+    reduced: ReducedColumns,
 }
+
+impl Observation {
+    fn prepare(shared: &Shared, key: (i32, i32)) -> Option<Self> {
+        let observed = shared.observed.lock().unwrap().remove(&key)?;
+        let kinds = shared.kinds.get()?;
+        // Release the snapshot's section handles before reduction or storage.
+        let columns = summarize_sections(observed.min_y, &observed.sections, kinds);
+        drop(observed);
+        let reduced =
+            ReducedColumns::new(columns.clone()).warm(shared.detail_widths.load(Ordering::Relaxed));
+        Some(Self { columns, reduced })
+    }
+
+    fn finish(self, sampler: &mut dyn LodSampler, key: (i32, i32)) -> Done {
+        sampler.observed(key, &self.columns);
+        Done::Observed(key, self.reduced)
+    }
+}
+
 /// A background worker, sampling and meshing threads, and a bounded queue of
 /// sample jobs (`sample_jobs`). Only the current view's quadtree and a
 /// bounded set of visited summaries are retained.
@@ -3563,6 +3606,7 @@ impl Lod {
             detail_widths: std::sync::atomic::AtomicU8::new(0),
             mesh_held: AtomicBool::new(false),
             near_loading: AtomicBool::new(false),
+            summaries_backlogged: AtomicBool::new(false),
         });
         let worker = shared.clone();
         let (tx, results) = mpsc::channel();
@@ -3694,7 +3738,7 @@ impl Lod {
                                         horizon_threads::far_terrain_current();
                                         let mut behind = true;
                                         loop {
-                                            let Some(key) = take_sample_job(
+                                            let Some(job) = take_sample_job(
                                                 &shared,
                                                 horizon_threads::RELEASE_POLL,
                                                 horizon_threads::release_if_asked,
@@ -3702,6 +3746,18 @@ impl Lod {
                                                 return;
                                             };
                                             step_behind(&shared, &mut behind);
+                                            let key = match job {
+                                                SampleJob::Tile(key) => key,
+                                                SampleJob::Observe(key, send) => {
+                                                    if let Some(observation) =
+                                                        Observation::prepare(&shared, key)
+                                                    {
+                                                        let _ = send.send(observation);
+                                                    }
+                                                    horizon_threads::release_if_asked();
+                                                    continue;
+                                                }
+                                            };
                                             let [x, _, z] = key.origin();
                                             sample.set_approximate(
                                                 shared.approximate.load(Ordering::Relaxed),
@@ -3749,12 +3805,17 @@ impl Lod {
                             step_behind(&worker, &mut behind);
                             let done = match job {
                                 Job::Observe(key) => {
-                                    let Some(done) =
-                                        summarize_observed(&worker, sampler.as_mut(), key)
+                                    let Some(observation) = Observation::prepare(&worker, key)
                                     else {
                                         continue;
                                     };
-                                    done
+                                    observation.finish(sampler.as_mut(), key)
+                                }
+                                Job::Preparing(key, receive) => {
+                                    let Ok(observation) = receive.recv() else {
+                                        continue;
+                                    };
+                                    observation.finish(sampler.as_mut(), key)
                                 }
                                 Job::RequestDetail {
                                     chunks,
@@ -5239,6 +5300,10 @@ impl Lod {
                 }
             }
         }
+        self.shared.summaries_backlogged.store(
+            self.detail_backlog.len() >= DETAIL_REQUEST,
+            Ordering::Relaxed,
+        );
     }
     /// Applies a summary while the frame has budget and nothing is already
     /// waiting, else leaves it for a later frame.
@@ -6598,9 +6663,54 @@ mod tests {
             section,
             released: false,
         };
-        assert!(summarize_observed(&lod.shared, &mut sampler, key).is_some());
+        Observation::prepare(&lod.shared, key)
+            .unwrap()
+            .finish(&mut sampler, key);
         assert!(sampler.released);
     }
+    #[test]
+    fn far_columns_still_age_in_visit_order_when_samplers_finish_in_reverse() {
+        let mut lod = Lod::scheduler_for_test();
+        lod.shared.kinds.set(vec![0, KEPT, KEPT]).unwrap();
+        let facts = no_block_facts();
+        for x in 0..=OBSERVE_AHEAD as i32 {
+            let mut chunk = Chunk::empty(x, 0);
+            chunk.set(0, 70, 0, if x == 0 { 1 } else { 2 });
+            lod.observe(&chunk, &facts);
+        }
+
+        // Two idle sampling threads take work. The newer column finishes first.
+        let take = || {
+            let Some(SampleJob::Observe(key, send)) =
+                take_sample_job(&lod.shared, std::time::Duration::ZERO, || {
+                    panic!("idle sampler missed the unload backlog")
+                })
+            else {
+                panic!("no column to summarize");
+            };
+            (send, Observation::prepare(&lod.shared, key).unwrap())
+        };
+        let (first, older) = take();
+        let (second, newer) = take();
+        second.send(newer).unwrap();
+        first.send(older).unwrap();
+
+        for _ in 0..2 {
+            let Ok(Some(Job::Preparing(key, receive))) =
+                take_worker_job(&lod.shared, true, std::time::Duration::ZERO, || false)
+            else {
+                panic!("lost a column");
+            };
+            lod.finish_observed(key, receive.try_recv().unwrap().reduced);
+        }
+        // On cache pressure the last column visited is the one kept.
+        lod.trim_saved(1);
+        assert_eq!(
+            lod.saved[&(1, 0)].surface(0).unwrap().state,
+            BlockStateId(2)
+        );
+    }
+
     /// Re-observing one column replaces the queued snapshot and keeps one
     /// completion: the worker summarizes only the latest handoff once.
     #[test]
@@ -11414,7 +11524,7 @@ mod tests {
             queue.push_back(Job::Sample(key));
             true
         });
-        assert_eq!(sample, Some(key));
+        assert!(matches!(sample, Some(SampleJob::Tile(tile)) if tile == key));
 
         let observed = take_worker_job(shared, true, poll, || {
             let mut queue = shared
