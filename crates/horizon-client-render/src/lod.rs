@@ -3173,6 +3173,9 @@ struct Wanted {
     level: u8,
 }
 struct Shared {
+    /// The bounded sample queue first, then observations and detail requests.
+    /// Each group is FIFO. Samplers can check for a tile in constant time
+    /// even when a distance change queues tens of thousands of observations.
     jobs: Mutex<VecDeque<Job>>,
     /// Tile meshes, nearest and most urgent first.
     mesh_jobs: Mutex<std::collections::BinaryHeap<MeshQueued>>,
@@ -3247,9 +3250,16 @@ fn take_mesh_job(
     }
 }
 
+impl Shared {
+    fn can_help_observe(&self) -> bool {
+        !self.near_loading.load(Ordering::Relaxed)
+            && !self.summaries_backlogged.load(Ordering::Relaxed)
+    }
+}
+
 enum SampleJob {
     Tile(TileKey),
-    Observe((i32, i32), mpsc::Sender<Observation>),
+    Observe((i32, i32), mpsc::SyncSender<Observation>),
 }
 
 /// A large render distance drop can leave tens of thousands of full-detail
@@ -3262,7 +3272,7 @@ fn help_observe(jobs: &mut VecDeque<Job>) -> Option<SampleJob> {
     }
     for job in jobs.iter_mut().take(OBSERVE_AHEAD) {
         if let Job::Observe(key) = *job {
-            let (send, receive) = mpsc::channel();
+            let (send, receive) = mpsc::sync_channel(1);
             *job = Job::Preparing(key, receive);
             return Some(SampleJob::Observe(key, send));
         }
@@ -3282,14 +3292,11 @@ fn take_sample_job(
         if shared.stop.load(Ordering::Relaxed) {
             return None;
         }
-        if let Some(index) = jobs.iter().position(|job| matches!(job, Job::Sample(_))) {
-            let Some(Job::Sample(key)) = jobs.remove(index) else {
-                unreachable!()
-            };
+        if let Some(&Job::Sample(key)) = jobs.front() {
+            jobs.pop_front();
             return Some(SampleJob::Tile(key));
         }
-        if !shared.near_loading.load(Ordering::Relaxed)
-            && !shared.summaries_backlogged.load(Ordering::Relaxed)
+        if shared.can_help_observe()
             && let Some(job) = help_observe(&mut jobs)
         {
             return Some(job);
@@ -3328,8 +3335,12 @@ fn take_worker_job(
     let other = jobs.iter().position(|job| !matches!(job, Job::Sample(_)));
     Ok(if let Some(index) = other {
         let job = jobs.remove(index);
-        if matches!(job, Some(Job::Preparing(..))) && jobs.len() > OBSERVE_AHEAD {
-            // An idle sampler can now take another column in the lookahead.
+        if jobs.len() > OBSERVE_AHEAD
+            && matches!(job, Some(Job::Preparing(..) | Job::Observe(..)))
+            && shared.can_help_observe()
+        {
+            // A slot opened, or sampling can resume after a backlog. Without
+            // a wake here idle samplers can wait a full release poll (5 s).
             shared.wake.notify_one();
         }
         job
@@ -5821,6 +5832,10 @@ impl Lod {
             Err(std::sync::TryLockError::WouldBlock) => return,
             Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
         };
+        let queued = jobs
+            .iter()
+            .take_while(|job| matches!(job, Job::Sample(_)))
+            .count();
         while issued < free {
             let Some(std::cmp::Reverse(wanted)) = self.wanted.pop() else {
                 break;
@@ -5841,7 +5856,7 @@ impl Lod {
                 continue;
             }
             self.pending.insert(key);
-            jobs.push_back(Job::Sample(key));
+            jobs.insert(queued + issued, Job::Sample(key));
             issued += 1;
         }
         drop(jobs);
@@ -9529,6 +9544,10 @@ mod tests {
         lod.set_near_loading(true);
         assert_eq!(queued(&lod), after[..SAMPLE_JOBS]);
         assert_eq!(pending(&lod), sorted(after[..SAMPLE_JOBS].to_vec()));
+        let first = take_sample_job(&lod.shared, std::time::Duration::ZERO, || {
+            panic!("the older observation blocked the next tile")
+        });
+        assert!(matches!(first, Some(SampleJob::Tile(key)) if key == after[0]));
     }
 
     #[test]
