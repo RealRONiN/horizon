@@ -3,6 +3,8 @@ use super::*;
 fn w(label: &str) -> Widget {
     Widget {
         id: None,
+        control: None,
+        focused: false,
         label: label.into(),
         x: 0.0,
         y: 0.0,

@@ -83,6 +83,10 @@ pub fn take_cursor() -> Cursor {
 pub struct Widget {
     /// The screen's registered control id, independent of the drawn label.
     pub id: Option<&'static str>,
+    /// Retained identity, when the drawer owns a widget group.
+    pub control: Option<ControlTag>,
+    /// Keyboard focus reported directly by the drawer.
+    pub focused: bool,
     pub label: String,
     pub x: f32,
     pub y: f32,
@@ -91,6 +95,16 @@ pub struct Widget {
     pub enabled: bool,
     /// Buttons for [`record`]; sliders and tabs carry their labels too.
     pub kind: Kind,
+}
+
+/// Additional facts known to a retained drawer, alongside the normal registration, so
+/// clipping, covering a frame and changing split-screen players affect both identically.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ControlTag {
+    pub key: u64,
+    pub kind: mod_api::ScreenControlKind,
+    /// Portion of the widget available for presentation after the drawer's clip is gone.
+    pub visible: [f32; 4],
 }
 
 /// What a controller does with a focus target (docs/controllers.md, "Focus
@@ -472,9 +486,20 @@ pub fn record_as(label: &str, rect: [f32; 4], enabled: bool, kind: Kind) {
 pub fn record_with_id(
     id: Option<&'static str>,
     label: &str,
+    rect: [f32; 4],
+    enabled: bool,
+    kind: Kind,
+) {
+    record_focused(id, label, rect, enabled, kind, false);
+}
+
+pub(crate) fn record_focused(
+    id: Option<&'static str>,
+    label: &str,
     [x, y, w, h]: [f32; 4],
     enabled: bool,
     kind: Kind,
+    focused: bool,
 ) {
     let label = label.trim();
     if label.is_empty() {
@@ -484,6 +509,8 @@ pub fn record_with_id(
         if current.len() < 512 {
             current.push(Widget {
                 id,
+                control: None,
+                focused,
                 label: label.to_owned(),
                 x,
                 y,
@@ -494,6 +521,50 @@ pub fn record_with_id(
             });
         }
     });
+}
+
+/// Attach retained state to the widget drawn since `mark`. A field or image button may
+/// only have registered a focus target, in which case give it a labelled entry too.
+/// Never change a target that predates the caller's draw.
+pub fn tag_control(
+    mark: (usize, usize),
+    [x, y, w, h]: [f32; 4],
+    label: &str,
+    kind: Kind,
+    enabled: bool,
+    focused: bool,
+    tag: ControlTag,
+) {
+    if !enabled {
+        TARGETS.with_borrow_mut(|(current, _, _)| current.truncate(mark.1));
+    }
+    WIDGETS.with_borrow_mut(|(current, _, _)| {
+        if let Some(widget) = current.get_mut(mark.0) {
+            widget.control = Some(tag);
+            widget.focused = focused;
+        } else if current.len() < 512 {
+            current.push(Widget {
+                id: None,
+                control: Some(tag),
+                focused,
+                label: label.to_owned(),
+                x,
+                y,
+                w,
+                h,
+                enabled,
+                kind,
+            });
+        }
+    });
+}
+
+/// A scissored-out control must not narrate or receive focus even when paint is clipped.
+pub fn discard_control(mark: (usize, usize), narration: usize) {
+    clip_frame(mark, 0.0, 0.0);
+    if narrating() {
+        NARRATION.with_borrow_mut(|(current, _)| current.items.truncate(narration));
+    }
 }
 
 #[cfg(test)]
@@ -1157,6 +1228,9 @@ pub struct Node {
     /// The registered control id, or the label as a slug up to its `:`
     /// with `-2`, `-3` for repeats; `<kind>-<n>` for unlabelled targets.
     pub id: String,
+    pub control: Option<ControlTag>,
+    /// Keyboard focus reported directly by the drawer.
+    pub focused: bool,
     pub kind: Kind,
     pub label: Option<String>,
     pub rect: [f32; 4],
@@ -1177,19 +1251,38 @@ pub fn slug(label: &str) -> String {
     out.trim_end_matches('-').to_owned()
 }
 
+/// The same collection as the control socket, while the screen is still being drawn.
+pub fn current_tree(size: [f32; 2], extra: &[Target]) -> Vec<Node> {
+    WIDGETS.with_borrow(|(widgets, _, _)| {
+        TARGETS.with_borrow(|(targets, _, _)| {
+            tree_with_targets(widgets, targets.iter().chain(extra), Some(size))
+        })
+    })
+}
+
 /// The labelled widgets and the focus targets of a frame as one list with
 /// ids: a target drawn at a labelled widget's rectangle is that widget
 /// (its kind wins, a slider's value, unless the label says it's a tab:
 /// Horizon's segments); other targets follow, unlabelled. With the GUI
 /// size, what lies off screen (layout probes) is left out before naming.
 pub fn tree(widgets: &[Widget], targets: &[Target], screen: Option<[f32; 2]>) -> Vec<Node> {
+    tree_with_targets(widgets, targets, screen)
+}
+
+fn tree_with_targets<'a>(
+    widgets: &[Widget],
+    targets: impl IntoIterator<Item = &'a Target>,
+    screen: Option<[f32; 2]>,
+) -> Vec<Node> {
     let same = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(p, q)| (p - q).abs() < 0.5);
     let mut nodes: Vec<Node> = widgets
         .iter()
         .map(|w| Node {
             id: w.id.unwrap_or_default().to_owned(),
+            control: w.control,
+            focused: w.focused,
             kind: w.kind,
-            label: Some(w.label.clone()),
+            label: (!w.label.is_empty()).then(|| w.label.clone()),
             rect: [w.x, w.y, w.w, w.h],
             enabled: w.enabled,
         })
@@ -1202,6 +1295,8 @@ pub fn tree(widgets: &[Widget], targets: &[Target], screen: Option<[f32; 2]>) ->
         } else {
             nodes.push(Node {
                 id: String::new(),
+                control: None,
+                focused: false,
                 kind: t.kind,
                 label: None,
                 rect: t.rect,
