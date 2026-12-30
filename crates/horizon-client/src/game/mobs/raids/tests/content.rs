@@ -276,3 +276,52 @@ fn bonus_raiders_use_the_bonus_slot_and_only_spawn_in_ticking_chunks() {
         assert_eq!(raid.bar.progress, 0.0);
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn the_bar_refreshes_when_join_hooks_leave_only_the_last_raider() {
+    struct KeepLast;
+    #[mod_api::__subscriptions]
+    impl Hooks for KeepLast {
+        fn entity_join_level(
+            &self,
+            host: &mut dyn ServerHost,
+            event: &mut EntityJoinLevelEvent<'_>,
+        ) -> Flow {
+            if matches!(event.kind, "minecraft:pillager" | "minecraft:vindicator") {
+                let level = host.level("minecraft:overworld").unwrap();
+                let raid = level.raid_at(host, CENTER).unwrap();
+                for earlier in raid.raiders(host).unwrap() {
+                    assert!(earlier.discard(host));
+                }
+            }
+            Flow::Continue
+        }
+        fn raid_spawn_wave(
+            &self,
+            host: &mut dyn ServerHost,
+            event: &mut mod_api::RaidSpawnWaveEvent,
+        ) {
+            let level = host.level("minecraft:overworld").unwrap();
+            let raid = level.raid(host, event.raid).unwrap();
+            assert_eq!(raid.total_health(host), Some(24.0));
+            assert_eq!(raid.bar_progress(host), Some(1.0));
+        }
+    }
+
+    with_raid(|game, id| {
+        // Wave one has no content additions. Its last join hook empties
+        // the bar just before the last full-health member is enrolled.
+        let raid = game.raiding.raids.get_mut(id).unwrap();
+        raid.cooldown_ticks = 1;
+        raid.wave_spawn_pos = Some(CENTER);
+        mod_platform::testing::with_mods(
+            vec![ModEntry::new("keep-last", Box::new(KeepLast))].into(),
+            || game.tick_raids(),
+        );
+        assert_eq!(game.raid_members(id).count(), 1);
+        let raid = game.raiding.raids.get(id).unwrap();
+        assert_eq!(raid.total_health, 24.0);
+        assert_eq!(raid.bar.progress, 1.0);
+    });
+}

@@ -886,17 +886,19 @@ impl Game<'_> {
         // The planner counted the vanilla group before spawn hooks could
         // veto a mob or change its health. Correct just that difference,
         // preserving any removals the hooks made while the wave joined.
-        if admitted_health != planned_health {
-            let living = self.remaining_raider_health(raid_id, None);
-            if let Some(raid) = self.raiding.raids.get_mut(raid_id) {
+        // Even when every spawn succeeded, a join hook may have emptied
+        // the bar by discarding earlier members before the last one joined.
+        let living = self.remaining_raider_health(raid_id, None);
+        if let Some(raid) = self.raiding.raids.get_mut(raid_id) {
+            if admitted_health != planned_health {
                 raid.total_health += admitted_health - planned_health;
-                if raid.total_health > 0.0 {
-                    raid.update_bossbar(living);
-                } else {
-                    raid.bar.progress = 0.0;
-                }
-                self.raiding.raids.dirty = true;
             }
+            if raid.total_health > 0.0 {
+                raid.update_bossbar(living);
+            } else {
+                raid.bar.progress = 0.0;
+            }
+            self.raiding.raids.dirty |= admitted_health != planned_health;
         }
         let added = self.spawn_content_raiders(raid_id, pos, wave, odds);
         self.native_raid_spawn_wave(raid_id, pos, wave, spawned + added);
@@ -1075,7 +1077,7 @@ impl Game<'_> {
         let mut positions: Vec<(u32, Vec3, bool)> = Vec::new();
         for m in &self.mobs {
             let Some(s) = raider::state(m) else { continue };
-            if !m.alive() {
+            if m.removed || !m.alive() {
                 continue;
             }
             if let (Some(id), true) = (s.raid_id, s.patrol_leader) {
@@ -1105,7 +1107,9 @@ impl Game<'_> {
         let homes = self.raid_homes();
         for m in &mut self.mobs {
             let species = m.species();
-            if !raider::is_raider(species) {
+            // Discard leaves health intact until the entity is swept.
+            // Never recruit such a mob back into the raid.
+            if m.removed || !raider::is_raider(species) {
                 continue;
             }
             let alive = m.alive();
