@@ -11211,11 +11211,17 @@ impl Renderer {
             frame.hand,
         );
         let gpu_occluding = gpu_frame && self.gpu_culling.as_ref().is_some_and(|g| g.occluding());
-        let gpu_hiz = gpu_occluding
+        let camera_water = &self.draws[solid_draws as usize..section_draws];
+        let gpu_translucent = gpu_occluding
             && self.multi_draw
-            && self.gpu_culling.as_ref().is_some_and(|g| g.uses_hiz());
+            && self.gpu_culling.as_ref().is_some_and(|gpu| {
+                gpu.uses_hiz()
+                    && gpu.hidden().is_some_and(|(_, share)| {
+                        cull::worth_translucent(share, camera_water, visible.len())
+                    })
+            });
         let mut translucent_phase2 = false;
-        if (culling || gpu_hiz)
+        if (culling || gpu_translucent)
             && let Some(cull) = &mut self.cull
         {
             // Only the camera's indirect lists. Both paths already exclude pack terrain.
@@ -11224,23 +11230,30 @@ impl Renderer {
                 && self.external.is_none()
                 && shadow_view.is_none()
                 && !want_flat
-                && (gpu_hiz || phase1_draws < solid_draws)
+                && (gpu_translucent || phase1_draws < solid_draws)
                 && section_translucent > 0
             {
-                if gpu_hiz {
+                if gpu_translucent {
                     cull.clear_tests();
                 }
                 translucent_phase2 = cull.attach_translucent(
                     &self.device,
                     &mut self.phase2_draws,
-                    &self.draws[solid_draws as usize..section_draws],
+                    camera_water,
                     visible.len(),
                     &mut self.translucent_scratch,
                     |i| {
-                        let slot = visible[i].slot;
-                        let bounds = self.sections.bounds(slot)?;
-                        (gpu_hiz || self.sections.get(slot).solid == 0)
-                            .then(|| cull::section_box(Some(bounds)))
+                        let v = &visible[i];
+                        let section = self.sections.get(v.slot);
+                        // terrain.wgsl's fade_depth can pull a retiring section in front
+                        // of its box. Only add tests at the mesh's original depth.
+                        if (!gpu_translucent && section.solid != 0)
+                            || fade_code(section, &v.key, &self.lod_retiring) != 0
+                        {
+                            return None;
+                        }
+                        let bounds = self.sections.bounds(v.slot)?;
+                        Some(cull::section_box(Some(bounds)))
                     },
                 );
             }

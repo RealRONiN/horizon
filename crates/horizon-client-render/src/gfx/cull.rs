@@ -30,7 +30,7 @@
 //! Vulkan's native multi-draw, DirectX 12's `ExecuteIndirect`, and Metal's,
 //! which wgpu replays as one indirect draw per entry. The camera's indirect
 //! translucent draws can share the same test or use their own Hi-Z box.
-//! Their order stays fixed: only the instance count changes.
+//! Only the instance count changes, preserving the draw order.
 //!
 //! Where compute shaders and `R32Float` storage textures are available
 //! (Vulkan, Metal, DirectX 12), the test runs in compute between the phases:
@@ -79,6 +79,9 @@ const PROBE: u32 = 64;
 /// share: the pyramid and the test cost the same GPU time in an almost empty view
 /// (about 0.06 ms at 1080p on an RTX 4060) and there have nothing worth saving.
 const MIN_HIDDEN_INDICES: u64 = 100_000;
+/// Each standalone box adds 48 bytes to the upload and eight corner projections.
+/// Keep small windows and puddles live. Sharing a solid test has no such minimum.
+const MIN_TRANSLUCENT_INDICES: u32 = 128 * 6;
 /// The hidden share the gate goes by: none of a result that hid too little to pay.
 fn worth(share: f32, total: u64) -> f32 {
     if (f64::from(share) * total as f64) < MIN_HIDDEN_INDICES as f64 {
@@ -87,6 +90,22 @@ fn worth(share: f32, total: u64) -> f32 {
         share
     }
 }
+
+/// GPU-generated solids need a separate dispatch for the camera's translucent list.
+/// Estimate the savings from large section draws using the last solid hidden share.
+/// The current frame's depth still decides every draw.
+pub(super) fn worth_translucent(share: f32, draws: &[[u32; 5]], sections: usize) -> bool {
+    if share < MIN_SHARE {
+        return false;
+    }
+    let indices = draws
+        .iter()
+        .filter(|d| (d[4] as usize) < sections && d[0] >= MIN_TRANSLUCENT_INDICES)
+        .map(|d| u64::from(d[0]))
+        .sum();
+    worth(share, indices) >= MIN_SHARE
+}
+
 /// The gate, for frame `stamp`, with `share` the newest result's hidden share:
 /// whether the frame culls, and whether it probes (tests every section). GPU
 /// culling's frames take it too.
@@ -1806,8 +1825,7 @@ impl Cull {
                 continue;
             };
             let bounds = if test == u32::MAX {
-                // Small draws seldom pay for uploading and projecting an extra box.
-                if self.hiz.is_none() || draw[0] < 128 * 6 {
+                if self.hiz.is_none() || draw[0] < MIN_TRANSLUCENT_INDICES {
                     continue;
                 }
                 let Some(bounds) = standalone(instance) else {
@@ -2595,7 +2613,7 @@ struct Rect {
                         depth: &wgpu::TextureView,
                         view_proj: glam::Mat4,
                         boxes: &[TestBox]|
-         -> (u32, Vec<u32>, Vec<u32>) {
+         -> (u32, Vec<u32>, Vec<[u32; 3]>) {
             assert!(cull.begin(&device, false));
             let stamp = cull.stamp;
             let origins_data: Vec<[f32; 4]> = boxes
@@ -2653,18 +2671,22 @@ struct Rect {
             let results = read_u32_buffer(&device, &queue, &cull.results, boxes.len());
             let draws = read_u32_buffer(&device, &queue, &cull.phase2, phase2.len() * 5);
             let (solid, translucent) = draws.as_chunks::<5>().0.split_at(boxes.len());
-            for (pair, &result) in water[1..=2 * boxes.len()]
-                .chunks_exact_mut(2)
-                .rev()
-                .zip(&results)
-            {
-                for draw in pair {
-                    draw[1] = u32::from(result == stamp);
-                }
-            }
-            assert_eq!(translucent, water);
-            (stamp, results, solid.iter().map(|d| d[1]).collect())
+            assert_eq!(translucent.first(), water.first());
+            assert_eq!(translucent.last(), water.last());
+            let instances = solid
+                .iter()
+                .zip(translucent[1..=2 * boxes.len()].chunks_exact(2).rev())
+                .enumerate()
+                .map(|(i, (draw, pair))| {
+                    assert_eq!([pair[0][4], pair[1][4]], [i as u32, n + i as u32]);
+                    [draw[1], pair[0][1], pair[1][1]]
+                })
+                .collect();
+            (stamp, results, instances)
         };
+        // The solid, paired translucent and standalone translucent counts for each box.
+        let hidden = [0; 3];
+        let seen = [1; 3];
 
         // Case 1: Even 64x36 reversed-Z perspective with a right-half wall at z = 0.002.
         let depth_even = make_depth(
@@ -2702,7 +2724,7 @@ struct Rect {
         );
         let verdicts: Vec<bool> = results.iter().map(|&r| r == stamp).collect();
         assert_eq!(verdicts, vec![false, true, true, true, true, false]);
-        assert_eq!(instances, vec![0, 1, 1, 1, 1, 0]);
+        assert_eq!(instances, vec![hidden, seen, seen, seen, seen, hidden]);
 
         // Case 2: Odd 67x39 depth buffer filled to 0.875 (exact dyadic f32 so -10.0 + 0.875 + 10.0
         // roundtrips bit-exact for the depth-tie box) with a single-pixel sky hole (0.0) at the odd
@@ -2747,7 +2769,7 @@ struct Rect {
             vec![false, true, true, true],
             "odd 67x39 hole verdict"
         );
-        assert_eq!(instances, vec![0, 1, 1, 1]);
+        assert_eq!(instances, vec![hidden, seen, seen, seen]);
 
         // Case 3: OOM during pyramid allocation falls back to the 1x1 zeroed texture,
         // backs off repeated attempts at the same size, retries immediately when size
@@ -2762,7 +2784,7 @@ struct Rect {
         super::super::frame_targets::begin_frame();
         assert!(cull.hiz.as_ref().is_some_and(|h| h.pyramid.is_none()));
         assert_eq!(results, vec![stamp]);
-        assert_eq!(instances, vec![1]);
+        assert_eq!(instances, vec![seen]);
 
         // Same size during backoff: no retry attempt (`NO_ROOM` stays unspent) and
         // fallback remains active.
@@ -2777,14 +2799,14 @@ struct Rect {
         super::super::frame_targets::NO_ROOM.set(0);
         assert!(cull.hiz.as_ref().is_some_and(|h| h.pyramid.is_none()));
         assert_eq!(results, vec![stamp]);
-        assert_eq!(instances, vec![1]);
+        assert_eq!(instances, vec![seen]);
 
         // Size change clears backoff and retries immediately.
         let (stamp, results, instances) =
             run_case(&mut cull, &mut uploads, &depth_even, proj, &occluded_even);
         assert!(cull.hiz.as_ref().is_some_and(|h| h.pyramid.is_some()));
         assert_ne!(results[0], stamp);
-        assert_eq!(instances, vec![0]);
+        assert_eq!(instances, vec![hidden]);
 
         // Same-size recovery after the bounded retry delay elapses.
         super::super::frame_targets::NO_ROOM.set(1);
@@ -2794,7 +2816,7 @@ struct Rect {
         super::super::frame_targets::begin_frame();
         assert!(cull.hiz.as_ref().is_some_and(|h| h.pyramid.is_none()));
         assert_eq!(results, vec![stamp]);
-        assert_eq!(instances, vec![1]);
+        assert_eq!(instances, vec![seen]);
         for frame in 0..HIZ_OOM_RETRY_MIN {
             if frame + 1 == HIZ_OOM_RETRY_MIN {
                 super::super::frame_targets::NO_ROOM.set(1);
@@ -2815,7 +2837,7 @@ struct Rect {
             "pyramid allocation must recover at the same size after backoff expires"
         );
         assert_ne!(results[0], stamp);
-        assert_eq!(instances, vec![0]);
+        assert_eq!(instances, vec![hidden]);
 
         // Case 4: Same-size depth rebind under OOM is error-scoped, drops the stale
         // pyramid instead of caching a failed bind group, keeps the zero-depth fallback
@@ -2833,7 +2855,7 @@ struct Rect {
         super::super::frame_targets::begin_frame();
         assert!(cull.hiz.as_ref().is_some_and(|h| h.pyramid.is_none()));
         assert_eq!(results, vec![stamp]);
-        assert_eq!(instances, vec![1]);
+        assert_eq!(instances, vec![seen]);
 
         // Next frame with the same target never reuses a failed binding and stays backed off.
         super::super::frame_targets::NO_ROOM.set(1);
@@ -2848,7 +2870,7 @@ struct Rect {
         super::super::frame_targets::NO_ROOM.set(0);
         assert!(cull.hiz.as_ref().is_some_and(|h| h.pyramid.is_none()));
         assert_eq!(results, vec![stamp]);
-        assert_eq!(instances, vec![1]);
+        assert_eq!(instances, vec![seen]);
 
         cull.forget_depth();
         let (stamp, results, instances) = run_case(
@@ -2860,7 +2882,7 @@ struct Rect {
         );
         assert!(cull.hiz.as_ref().is_some_and(|h| h.pyramid.is_some()));
         assert_ne!(results[0], stamp);
-        assert_eq!(instances, vec![0]);
+        assert_eq!(instances, vec![hidden]);
     }
 
     #[test]
@@ -3000,6 +3022,12 @@ struct Rect {
     fn a_small_hidden_count_leaves_the_gate_probing() {
         assert_eq!(gate(worth(0.9, 60_000), 3), (false, true));
         assert_eq!(gate(worth(0.9, 6_000_000), 3), (true, false));
+
+        // With one near section, the second draw is a far tile and cannot pay for a test.
+        let draws = [[60_000, 1, 0, 0, 0], [120_000, 1, 0, 0, 1]];
+        assert!(!worth_translucent(0.9, &draws, 1));
+        assert!(!worth_translucent(0.2, &draws, 2));
+        assert!(worth_translucent(0.9, &draws, 2));
     }
 
     #[test]
