@@ -97,7 +97,9 @@ impl Game<'_> {
         let at = at
             .or_else(|| self.target_position(target))
             .ok_or(PlayerSoundRefusal::Unavailable)?;
-        if !mod_sound_ok(sound, at, source.index(), volume, pitch) {
+        // SoundHolder reads inline names with a 32,767-character limit.
+        // Valid sound identifiers are ASCII, so bytes and characters agree.
+        if sound.len() > 32_767 || !mod_sound_ok(sound, at, source.index(), volume, pitch) {
             return Err(PlayerSoundRefusal::InvalidParameters);
         }
         if !self.native_sound_known(sound) {
@@ -355,11 +357,16 @@ pub(super) mod tests {
                     Err(PlayerSoundRefusal::InvalidParameters)
                 );
             }
-            let cue = "test:door.bell";
+            // The largest inline event name must still decode at the listener.
+            let cue = format!("test:{}", "a".repeat(32_762));
+            assert_eq!(
+                listener.play_sound_at(game, &format!("{cue}a"), source, at, 1.0, 1.0),
+                Err(PlayerSoundRefusal::InvalidParameters)
+            );
             let seal = game.transaction_open();
             game.as_guest(23, |g| {
                 listener
-                    .play_sound_at(g, cue, source, at, 0.75, 1.25)
+                    .play_sound_at(g, &cue, source, at, 0.75, 1.25)
                     .unwrap();
             })
             .unwrap();
@@ -371,7 +378,7 @@ pub(super) mod tests {
             let [Clientbound::Sound(p)] = got.as_slice() else {
                 panic!("expected one private sound")
             };
-            assert_eq!(p.sound, (-1, Some((cue.to_owned(), None))));
+            assert_eq!(p.sound, (-1, Some((cue, None))));
             assert_eq!((p.x, p.y, p.z), (13, 513, -18));
             assert_eq!((p.volume, p.pitch), (0.75, 1.25));
             assert_eq!(p.source, SoundSource::Blocks.index() as i32);

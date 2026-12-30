@@ -58,9 +58,9 @@ its usual attenuation and volume settings. A sound inside a transaction waits
 for the outermost commit and is dropped if the listener is no longer available.
 
 `Unavailable` means the player cannot be reached. `InvalidParameters` covers
-malformed identifiers, positions outside the sound packet's range, and negative
-or non-finite volume or pitch. `UnknownEvent` means the server's registry lacks
-that `minecraft:` event. Custom events travel by name.
+malformed identifiers, names longer than 32,767 characters, positions outside
+the sound packet's range, and negative or non-finite volume or pitch.
+`UnknownEvent` means the server's registry lacks that `minecraft:` event. Custom events travel by name.
 
 ## Engine playback and live parameters
 
