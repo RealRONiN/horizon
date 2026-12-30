@@ -2673,9 +2673,10 @@ struct Rect {
             let (solid, translucent) = draws.as_chunks::<5>().0.split_at(boxes.len());
             assert_eq!(translucent.first(), water.first());
             assert_eq!(translucent.last(), water.last());
+            let pairs = translucent[1..=2 * boxes.len()].as_chunks::<2>().0;
             let instances = solid
                 .iter()
-                .zip(translucent[1..=2 * boxes.len()].chunks_exact(2).rev())
+                .zip(pairs.iter().rev())
                 .enumerate()
                 .map(|(i, (draw, pair))| {
                     assert_eq!([pair[0][4], pair[1][4]], [i as u32, n + i as u32]);
