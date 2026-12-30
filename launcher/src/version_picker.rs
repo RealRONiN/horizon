@@ -411,6 +411,7 @@ impl Launcher {
             .absolute()
             .top(px(below + 6.))
             .left_0()
+            .occlude()
             .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
                 this.picker.open = false;
                 this.menu_closed_at = Some(event.position);
