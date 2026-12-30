@@ -372,6 +372,8 @@ impl Pending {
         let handoff =
             fs::File::open(pending.dir.join(PICKER_PENDING)).map_err(|e| e.to_string())?;
         handoff.lock().map_err(|e| e.to_string())?;
+        // Unlock explicitly on every exit, even if another thread forked while we held it.
+        let handoff = VersionLock(handoff);
         drop(pending.version.take());
         pending.version = Some(version_lock(tag, false)?);
         drop(handoff);

@@ -22,6 +22,8 @@ fn a_picker_retry_recovers_an_interrupted_download_and_leaves_a_live_owner_alone
     handoff.lock().unwrap();
     assert!(move_download(root, "v1", "competing").is_err());
     assert_eq!(fs::read(dir.join(CLIENT)).unwrap(), b"first");
+    // A parallel test can fork between lock and close and inherit the lock until exec.
+    handoff.unlock().unwrap();
     drop(handoff);
 
     move_download(root, "v1", "retry").unwrap();
