@@ -6106,7 +6106,7 @@ fn virtual_operator_opens_clicks_and_closes_native_menus() {
     hub.close_container(vop_conn);
     assert!(hub.native_menu_events.iter().any(|ev| matches!(
         ev,
-        crate::lan::menu::NativeMenuEvent::Closed { uuid, window: w }
+        crate::lan::menu::NativeMenuEvent::Closed { uuid, window: w, .. }
             if *uuid == vop_uuid && *w == window
     )));
     assert!(sink.recent(10).iter().any(|e| matches!(
@@ -6141,7 +6141,7 @@ fn virtual_operator_kick_finishes_on_poll() {
             vop_conn,
             1,
             horizon_protocol::text::literal("Admin"),
-            vec![],
+            vec![Some(crate::items::ItemStack::new("minecraft:stone", 5))],
         )
         .expect("menu opens");
 
@@ -6168,8 +6168,9 @@ fn virtual_operator_kick_finishes_on_poll() {
     );
     assert!(hub.native_menu_events.iter().any(|ev| matches!(
         ev,
-        crate::lan::menu::NativeMenuEvent::Closed { uuid, window: w }
+        crate::lan::menu::NativeMenuEvent::Closed { uuid, window: w, items }
             if *uuid == vop_uuid && *w == window
+                && items[0] == Some(crate::items::ItemStack::new("minecraft:stone", 5))
     )));
     assert!(sink.recent(10).iter().any(|e| matches!(
         &e.kind,
