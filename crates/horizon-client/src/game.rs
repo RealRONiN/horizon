@@ -466,7 +466,8 @@ struct GameLevel<'w> {
     /// for the level's timeline environment attributes.
     clock_times: Vec<(&'w str, i64)>,
     /// The number providers a loot roll may name.
-    providers: &'w Providers,
+    int_providers: Arc<HashMap<String, serde_json::Value>>,
+    float_providers: Arc<HashMap<String, serde_json::Value>>,
     /// Level weather at the current tick, including partial transitions.
     weather_levels: (f32, f32),
     raining: bool,
@@ -3742,6 +3743,7 @@ impl Game<'_> {
         }
         let other_entities = entity::entity_lists_of!(self, without_carts);
         let state_transforms = self.state_transforms();
+        let providers = world_providers!(self);
         let mut level = GameLevel {
             provenance_mint: provenance_mint::MintHost::new(self.lan.as_ref(), self.dim),
             cake_probe: false,
@@ -3779,7 +3781,8 @@ impl Game<'_> {
             darken,
             environment,
             clock_times,
-            providers: world_providers!(self),
+            int_providers: providers.shared_ints(),
+            float_providers: providers.shared_floats(),
             weather_levels: (rain, thunder),
             raining: rain > 0.2,
             thundering: thunder > 0.9,

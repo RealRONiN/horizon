@@ -548,8 +548,8 @@ impl super::GameLevel<'_> {
                     .iter()
                     .map(|&(clock, total)| (clock.to_owned(), total))
                     .collect(),
-                int_providers: self.providers.shared_ints(),
-                float_providers: self.providers.shared_floats(),
+                int_providers: self.int_providers.clone(),
+                float_providers: self.float_providers.clone(),
                 environment: Some(
                     self.environment
                         .loot_environment(self.weather_levels, biome),
