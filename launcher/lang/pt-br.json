@@ -1388,5 +1388,7 @@
   "Cargo needs one version of {crate} for these mods, but none of their pinned versions meets all the requirements ({requirements}). The authors need to agree on a version.": "O Cargo precisa de uma única versão de {crate} para esses mods, mas nenhuma das versões fixadas atende a todos os requisitos ({requirements}). Os autores precisam chegar a um acordo sobre a versão.",
   "Cargo.lock: {crate} {version} does not meet the mods' requirements.": "Cargo.lock: {crate} {version} não atende aos requisitos dos mods.",
   "{mod}: Cargo.lock does not declare {crate} {version} as a dependency of {parent}.": "{mod}: o Cargo.lock não declara {crate} {version} como dependência de {parent}.",
-  "No installed mod supplies the locked dependencies of {crate} {version}.": "Nenhum mod instalado fornece as dependências fixadas de {crate} {version}."
+  "No installed mod supplies the locked dependencies of {crate} {version}.": "Nenhum mod instalado fornece as dependências fixadas de {crate} {version}.",
+  "\n  • Sign in with a Microsoft account that owns Minecraft: Java Edition to download {version} from Mojang.": "\n  • Entre com uma conta da Microsoft que tenha o Minecraft: Java Edition adquirido para baixar {version} da Mojang.",
+  "A copy with the same worlds, options and packs.": "Uma cópia com os mesmos mundos, opções e pacotes."
 }
