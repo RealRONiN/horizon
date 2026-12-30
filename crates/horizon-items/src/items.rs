@@ -2803,6 +2803,8 @@ fn resolve_number<R: RandomSource>(
             }
             return Some(Value::Object(copy));
         }
+        // Float Modulus reads the divisor first and short-circuits on zero.
+        "minecraft:mod" if !int => &[("right", false), ("left", false)],
         "minecraft:sub" | "minecraft:div" | "minecraft:mod" => &[("left", int), ("right", int)],
         "minecraft:floor_div" | "minecraft:floor_mod" if int => &[("left", true), ("right", true)],
         "minecraft:pow" => &[("base", int), ("exponent", int)],
@@ -2819,8 +2821,24 @@ fn resolve_number<R: RandomSource>(
     for &(key, integer) in fields {
         let child = copy.get_mut(key)?;
         *child = resolve_number(child, integer, random, condition, level)?;
+        if !int && kind == "minecraft:mod" && key == "right" {
+            let divisor = LootContext::number(child, random);
+            if divisor == 0.0 {
+                return Some(Value::from(0));
+            }
+            *child = Value::from(divisor);
+        }
     }
-    Some(Value::Object(copy))
+    // Finish each random draw before selecting a later sibling. Leaving
+    // a uniform or binomial node for the arithmetic pass reverses their order.
+    let resolved = Value::Object(copy);
+    match kind.as_ref() {
+        "minecraft:uniform" if !int => Some(Value::from(LootContext::number(&resolved, random))),
+        "minecraft:uniform" | "minecraft:binomial" => {
+            Some(Value::from(LootContext::int_number(&resolved, random)))
+        }
+        _ => Some(resolved),
+    }
 }
 
 impl<'a, R> LootContext<'a, R> {
@@ -4813,16 +4831,31 @@ mod tests {
         with_native_loot_place(place, || {
             let mut random = LegacyRandom::new(1);
             let mut decisions = [true, false].into_iter();
-            let count = json!({"type":"add","inputs":[2,"p:n"]});
+            let count = json!({"type":"add","inputs":[
+                {"type":"uniform","min":1,"max":8}, "p:n"
+            ]});
             let value = int_provider_with(&count, &mut random, |_| decisions.next().unwrap());
-            assert_eq!(value, Some(8));
-            // Java Random(1) after a single nextInt(1) for the weighted list.
-            assert_eq!(random.next_int(), 431_529_176);
+            // Java Random(1) draws 6 in [1,8], then consumes nextInt(1)
+            // for the weighted list. Selecting first would give 1 + 6.
+            assert_eq!(value, Some(12));
+            assert_eq!(random.next_int(), 1_761_283_695);
             assert_eq!(
                 int_provider_with(&count, &mut random, |_| decisions.next().unwrap()),
                 None
             );
         });
+    }
+
+    #[test]
+    fn a_zero_float_modulus_skips_the_dividends_selector() {
+        let count = json!({"type":"from_float", "input":{
+            "type":"mod", "right":0.0,
+            "left":{"type":"weighted_list","distribution":[{"weight":1,"data":7.0}]}
+        }});
+        let mut random = LegacyRandom::new(1);
+        assert_eq!(int_provider_with(&count, &mut random, |_| false), Some(0));
+        // Java Random(1), with no draws before nextInt().
+        assert_eq!(random.next_int(), -1_155_869_325);
     }
 
     /// `Instrument.DIRECT_CODEC` reads `durability_damage` as a non-negative
