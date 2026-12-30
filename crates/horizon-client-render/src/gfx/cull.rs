@@ -28,8 +28,9 @@
 //! multi-draw on the CPU (Mesa's on Intel Gen9) pay per entry. Phase 2's
 //! counts come from the GPU, which reads them from the draws themselves:
 //! Vulkan's native multi-draw, DirectX 12's `ExecuteIndirect`, and Metal's,
-//! which wgpu replays as one indirect draw per entry. Translucent draws are
-//! not culled.
+//! which wgpu replays as one indirect draw per entry. The camera's indirect
+//! translucent draws can share the same test or use their own Hi-Z box.
+//! Their order stays fixed: only the instance count changes.
 //!
 //! Where compute shaders and `R32Float` storage textures are available
 //! (Vulkan, Metal, DirectX 12), the test runs in compute between the phases:
@@ -1090,6 +1091,8 @@ pub struct Cull {
     /// This frame's tests: visible index, then two phase 2 draw ranges (`place`):
     /// first draw, both counts (the second's in the high half), second start, then its box.
     test_data: Vec<Test>,
+    /// Only the leading solid tests have a resident slot and a readback. Translucent-only
+    /// boxes appended for this frame never take part in phase selection or the gate.
     test_slots: Vec<u32>,
     test_indices: Vec<u32>,
     total: u64,
@@ -1713,10 +1716,7 @@ impl Cull {
         bounds: [[f32; 3]; 2],
     ) -> Option<u32> {
         self.total += u64::from(indices);
-        (draws > 0).then(|| {
-            self.push(index, bounds, slot, indices);
-            self.test_data.len() as u32 - 1
-        })
+        (draws > 0).then(|| self.push(index, bounds, slot, indices))
     }
 
     /// `test`'s draws in range `pass` (0 or 1): `draws` from phase 2's
@@ -1728,15 +1728,20 @@ impl Cull {
         t[2] |= draws << (16 * pass);
     }
 
-    fn push(&mut self, index: usize, bounds: [[f32; 3]; 2], slot: u32, indices: u32) {
+    fn push(&mut self, index: usize, bounds: [[f32; 3]; 2], slot: u32, indices: u32) -> u32 {
+        self.test_slots.push(slot);
+        self.test_indices.push(indices);
+        self.push_box(index, bounds)
+    }
+
+    fn push_box(&mut self, index: usize, bounds: [[f32; 3]; 2]) -> u32 {
         let [low, high] = bounds.map(|[x, y, z]| [x, y, z, 0.0]);
         self.test_data.push(Test {
             data: [index as u32, 0, 0, 0],
             low,
             high,
         });
-        self.test_slots.push(slot);
-        self.test_indices.push(indices);
+        self.test_data.len() as u32 - 1
     }
 
     fn reserve_phase2(&mut self, device: &wgpu::Device, draws: usize) -> bool {
@@ -1764,9 +1769,8 @@ impl Cull {
         true
     }
 
-    /// The camera's translucent list, in its final blend or OIT order. Only sections already
-    /// waiting for a solid verdict use it. Keep untested water, tiles and phase 1 draws live.
-    /// No readback here: the same box that lets the solid draws through enables these too.
+    /// Keep the camera's final blend or OIT order. A mixed section shares its deferred
+    /// solid test. A translucent-only section can use the same pyramid with its own box.
     pub(super) fn attach_translucent(
         &mut self,
         device: &wgpu::Device,
@@ -1774,28 +1778,39 @@ impl Cull {
         draws: &[[u32; 5]],
         sections: usize,
         scratch: &mut Vec<u32>,
+        standalone: impl Fn(usize) -> Option<[[f32; 3]; 2]>,
     ) -> bool {
-        // The draw's first instance indexes the visible list. One translucent draw per section.
+        // Map each visible section to its deferred test. A periodic phase 1 retest has no
+        // draws and a split solid pass already owns both ranges. Tiles follow the sections.
         scratch.clear();
         scratch.resize(sections, u32::MAX);
-        for (i, draw) in draws.iter().enumerate() {
-            if let Some(slot) = scratch.get_mut(draw[4] as usize) {
-                *slot = i as u32;
+        for (at, test) in self.test_data.iter().enumerate() {
+            let [instance, _, counts, _] = test.data;
+            if counts != 0
+                && counts >> 16 == 0
+                && let Some(slot) = scratch.get_mut(instance as usize)
+            {
+                *slot = at as u32;
             }
         }
         let first = phase2.len();
-        for at in 0..self.test_data.len() {
-            let [instance, _, counts, _] = self.test_data[at].data;
-            // Zero is a periodic phase 1 retest. A split solid pass owns both ranges.
-            if counts == 0 || counts >> 16 != 0 {
-                continue;
-            }
-            let Some(&i) = scratch.get(instance as usize) else {
+        for (i, draw) in draws.iter().enumerate() {
+            let instance = draw[4] as usize;
+            let Some(&test) = scratch.get(instance) else {
                 continue;
             };
-            if i == u32::MAX {
-                continue;
-            }
+            let bounds = if test == u32::MAX {
+                // Small draws seldom pay for uploading and projecting an extra box.
+                if self.hiz.is_none() || draw[0] < 128 * 6 {
+                    continue;
+                }
+                let Some(bounds) = standalone(instance) else {
+                    continue;
+                };
+                Some(bounds)
+            } else {
+                None
+            };
             if phase2.len() == first {
                 // On failure nothing has been paired. Draw water from the ordinary indirect list.
                 if !self.reserve_phase2(device, first + draws.len()) {
@@ -1803,10 +1818,9 @@ impl Cull {
                 }
                 phase2.extend_from_slice(draws);
             }
-            phase2[first + i as usize][1] = 0;
-            let test = &mut self.test_data[at];
-            test.data[2] |= 1 << 16;
-            test.data[3] = first as u32 + i;
+            let test = bounds.map_or(test, |bounds| self.push_box(instance, bounds));
+            phase2[first + i][1] = 0;
+            self.place(test, 1, (first + i) as u32, 1);
         }
         phase2.len() > first
     }
@@ -2018,7 +2032,7 @@ impl Cull {
     /// After the world passes: copy the results for reading back, when a
     /// readback buffer is free.
     pub fn end(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) {
-        let tests = self.test_data.len() as u64;
+        let tests = self.test_slots.len() as u64;
         let r = &mut self.readbacks[self.next];
         if tests == 0 || r.state.load(Ordering::Acquire) != FREE {
             return;
@@ -2580,6 +2594,7 @@ struct Rect {
             let stamp = cull.stamp;
             let origins_data: Vec<[f32; 4]> = boxes
                 .iter()
+                .chain(boxes)
                 .map(|([x, y, z], _)| [*x, *y, *z, 0.0])
                 .collect();
             let origins = device.create_buffer(&wgpu::BufferDescriptor {
@@ -2605,16 +2620,22 @@ struct Rect {
                 cull.place(test, 0, i as u32, 1);
                 phase2.push([6, 0, 0, 0, i as u32]);
             }
-            // Reverse the translucent list, with untested water in front and a tile last.
-            let mut water = vec![[12, 1, 0, 0, boxes.len() as u32]];
-            water.extend((0..boxes.len() as u32).rev().map(|i| [12, 1, 0, 0, i]));
-            water.push([12, 1, 0, 0, boxes.len() as u32 + 1]);
+            // In reverse order, each mixed section followed by a glass-only section with
+            // the same bounds. Unbounded water in front and a tile last must stay live.
+            let n = boxes.len() as u32;
+            let mut water = vec![[3072, 1, 0, 0, 2 * n]];
+            for i in (0..n).rev() {
+                water.push([12, 1, 0, 0, i]);
+                water.push([3072, 1, 0, 0, n + i]);
+            }
+            water.push([3072, 1, 0, 0, 2 * n + 1]);
             assert!(cull.attach_translucent(
                 &device,
                 &mut phase2,
                 &water,
-                boxes.len() + 1,
-                &mut Vec::new()
+                origins_data.len() + 1,
+                &mut Vec::new(),
+                |i| boxes.get(i - boxes.len()).map(|&(_, bounds)| bounds),
             ));
             cull.bind_depth(&device, depth);
             let mut encoder = device.create_command_encoder(&Default::default());
@@ -2626,11 +2647,16 @@ struct Rect {
             let results = read_u32_buffer(&device, &queue, &cull.results, boxes.len());
             let draws = read_u32_buffer(&device, &queue, &cull.phase2, phase2.len() * 5);
             let (solid, translucent) = draws.as_chunks::<5>().0.split_at(boxes.len());
-            assert_eq!(translucent.first(), water.first());
-            assert_eq!(translucent.last(), water.last());
-            for (draw, &result) in translucent[1..=boxes.len()].iter().rev().zip(&results) {
-                assert_eq!(draw[1], u32::from(result == stamp));
+            for (pair, &result) in water[1..=2 * boxes.len()]
+                .chunks_exact_mut(2)
+                .rev()
+                .zip(&results)
+            {
+                for draw in pair {
+                    draw[1] = u32::from(result == stamp);
+                }
             }
+            assert_eq!(translucent, water);
             (stamp, results, solid.iter().map(|d| d[1]).collect())
         };
 
@@ -3066,6 +3092,7 @@ struct Rect {
                     &[[12, 1, 0, 0, 0]],
                     count,
                     &mut Vec::new(),
+                    |_| None,
                 );
             assert_eq!(phase2.len(), count + usize::from(paired));
             let mut encoder = device.create_command_encoder(&Default::default());

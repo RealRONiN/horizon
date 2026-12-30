@@ -11226,6 +11226,12 @@ impl Renderer {
                     &self.draws[solid_draws as usize..section_draws],
                     visible.len(),
                     &mut self.translucent_scratch,
+                    |i| {
+                        let slot = visible[i].slot;
+                        let bounds = self.sections.bounds(slot)?;
+                        (self.sections.get(slot).solid == 0)
+                            .then(|| cull::section_box(Some(bounds)))
+                    },
                 );
             if !cull.upload(
                 &self.device,
