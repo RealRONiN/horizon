@@ -55,7 +55,7 @@ DispatcherProvider.Case.validate	skip:data		datapack validation
 DistributionProvider.mapCodec	skip:java		codec
 DistributionProvider.validate	skip:data		datapack validation
 EnvironmentAttributeProvider.getRequiredParams	inline	crates/horizon-client/src/game/administration/functions/registry_graph/fields.rs::Fields::number	positional attributes require ORIGIN through holders the table validates
-EnvironmentAttributeProvider.mapCodec	inline	crates/horizon-command/src/codec.rs::provider_fields	the attribute field is mandatory
+EnvironmentAttributeProvider.mapCodec	inline	crates/horizon-command/src/codec/number.rs::provider_fields	the attribute field is mandatory
 PowerProvider.mapCodec	skip:java		codec
 PowerProvider.validate	skip:data		datapack validation
 RangeProvider.mapCodec	skip:java		codec

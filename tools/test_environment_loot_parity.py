@@ -73,6 +73,29 @@ def program():
     cmd('compute default float {type:"environment_attribute",attribute:"Bad!"}', 'bad name')
     cmd('compute default float {type:"environment_attribute",attribute:":gameplay/sky_light_level"}',
         'empty namespace', 4)
+    cmd('item modify entity @s weapon.mainhand parity:choice', 'named selectors', 1)
+    cmd('clear @s stick 0', 'named selector result', 20)
+    bad_int = '{type:"environment_attribute",attribute:"gameplay/sky_light_level"}'
+    bad_float = '{type:"environment_attribute",attribute:"gameplay/fast_lava"}'
+    for kind, arg in [
+        ('add', 'inputs:[@i]'),
+        ('add', 'inputs:@i'),
+        ('add', 'inputs:[@i,@i]'),
+        ('div', 'left:@i,right:4'),
+        ('pow', 'base:2,exponent:@i'),
+        ('uniform', 'min:1,max:@i'),
+        ('binomial', 'n:@i,p:0.5f'),
+        ('binomial', 'n:4,p:@f'),
+        ('conditional', 'condition:{type:"all_of",terms:[]},on_true:1,on_false:@i'),
+        ('number_dispatcher', 'cases:[{condition:{type:"all_of",terms:[]},value:@i}]'),
+        ('number_dispatcher', 'cases:[],default:@i'),
+        ('weighted_list', 'distribution:[{data:@i,weight:1}]'),
+        ('storage', 'storage:"parity:data",path:"n",fallback:@i'),
+        ('score', 'target:"this",score:"score",fallback:@i'),
+        ('conditional', 'condition:{type:"random_chance",chance:@f},on_true:1')
+    ]:
+        arg = arg.replace('@i', bad_int).replace('@f', bad_float)
+        cmd(f'compute default integer {{type:"{kind}",{arg}}}', 'invalid ' + kind)
     return ops
 
 
@@ -85,7 +108,16 @@ def main():
     tables = {'parity:sky': table('parity:sky'), 'parity:water': table(water)}
     loot.driver.corpus_module.groups = lambda: [('Environment loot providers', ops)]
     loot.driver.corpus_module.advancement_loot_fixtures = lambda groups: ({}, dict(tables))
+    always = loot.fn('all_of', terms=[])
+    choice = loot.fn('conditional', condition=always, on_true='parity:pick', on_false=1)
+    sample = loot.fn('number_dispatcher', cases=[dict(condition=always, value='parity:fog')])
+    position = loot.fn('from_float', input=loot.fn('div', left='parity:sample', right=4))
+    pick = loot.fn('weighted_list', distribution=[dict(weight=1, data=position)])
     loot.install_pack_files({'context_float_provider/fog.json': fog,
+                             'context_float_provider/sample.json': sample,
+                             'context_int_provider/choice.json': choice,
+                             'context_int_provider/pick.json': pick,
+                             'item_modifier/choice.json': loot.count('parity:choice'),
                              'context_int_provider/sky.json': loot.fn('from_float', input=sky),
                              'item_modifier/water.json': loot.count(water)})
     # The shared driver writes both transcripts. The strict comparison below

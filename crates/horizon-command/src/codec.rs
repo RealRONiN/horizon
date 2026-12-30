@@ -1,6 +1,7 @@
 //! ResourceOrIdArgument and the data-fixer-upper decoding of inline values
 //! commands accept (loot predicates, item modifiers, slot sources, context
 //! providers, dialogs), reproducing the codec error messages vanilla reports.
+mod number;
 mod slot_sources;
 
 use super::args::{Registries, is_id_char, parse_identifier, slot_ranges};
@@ -46,6 +47,14 @@ fn dispatch(
     type_registry: &str,
     fields: &dyn Fn(&str, &Compound, &Tag) -> Result<(), String>,
 ) -> Result<(), String> {
+    let (id, map) = dispatched_type(t, reg, type_registry)?;
+    fields(&id, map, t)
+}
+fn dispatched_type<'t>(
+    t: &'t Tag,
+    reg: &Registries,
+    type_registry: &str,
+) -> Result<(String, &'t Compound), String> {
     let Tag::Compound(map) = t else {
         return Err(not_map(t));
     };
@@ -64,7 +73,7 @@ fn dispatch(
             "Unknown registry key in ResourceKey[minecraft:root / {type_registry}]: {id}"
         ));
     }
-    fields(&id, map, t)
+    Ok((id, map))
 }
 /// Required fields, reported in vanilla's order when missing.
 fn require(map: &Compound, t: &Tag, keys: &[&str]) -> Result<(), String> {
@@ -77,58 +86,6 @@ fn require(map: &Compound, t: &Tag, keys: &[&str]) -> Result<(), String> {
         Ok(())
     } else {
         Err(missing.join("; "))
-    }
-}
-/// A holder can also be a reference, resolved against the pack's registry.
-fn provider_operand(t: &Tag, int: bool, reg: &Registries) -> Result<(), String> {
-    if !matches!(t, Tag::Compound(_)) {
-        return Ok(());
-    }
-    let registry = if int {
-        "minecraft:context_int_provider"
-    } else {
-        "minecraft:context_float_provider"
-    };
-    decode(registry, t, reg)
-}
-/// The required fields of each context number provider type, in the
-/// order DataFixerUpper reports them missing (the reverse of the record's).
-fn provider_fields(
-    id: &str,
-    map: &Compound,
-    t: &Tag,
-    int: bool,
-    reg: &Registries,
-) -> Result<(), String> {
-    match id.trim_start_matches("minecraft:") {
-        "environment_attribute" => {
-            let raw = get(map, "attribute").ok_or_else(|| no_key("attribute", t))?;
-            let name = as_string(raw).ok_or("Not a string")?;
-            let id = parse_identifier(&name).ok_or_else(|| identifier_read_error(&name))?;
-            horizon_world::loot::number_math::number_attribute(&id, int).map(|_| ())
-        }
-        "uniform" => require(map, t, &["max", "min"]),
-        "constant" => require(map, t, &["value"]),
-        "binomial" => require(map, t, &["p", "n"]),
-        "add" | "mul" | "avg" | "max" | "min" | "length" => require(map, t, &["inputs"]),
-        "sub" | "div" | "mod" | "floor_div" | "floor_mod" => require(map, t, &["right", "left"]),
-        "pow" => require(map, t, &["exponent", "base"]),
-        kind @ ("abs" | "negate" | "from_float" | "from_int" | "floor" | "ceil" | "round"
-        | "sqrt" | "sin" | "cos" | "truncate") => {
-            let input = get(map, "input").ok_or_else(|| no_key("input", t))?;
-            let integer = match kind {
-                "from_float" => false,
-                "from_int" => true,
-                _ => int,
-            };
-            provider_operand(input, integer, reg)
-        }
-        "conditional" => require(map, t, &["on_true", "condition"]),
-        "number_dispatcher" => require(map, t, &["cases"]),
-        "weighted_list" => require(map, t, &["distribution"]),
-        "enchantment_level" => require(map, t, &["amount"]),
-        "score" => require(map, t, &["score", "target"]),
-        _ => Ok(()),
     }
 }
 /// A holder list codec: a single element, a `#tag`, or a list.
@@ -178,6 +135,12 @@ fn predicate_fields(id: &str, map: &Compound, t: &Tag, reg: &Registries) -> Resu
                 get(map, "term").expect("required field"),
                 reg,
             )
+        }
+        "random_chance" => number::operand(get(map, "chance"), false, reg),
+        "int_value_check" | "float_value_check" => {
+            let int = id == "minecraft:int_value_check";
+            number::operand(get(map, "value"), int, reg)?;
+            number::range(get(map, "test"), int, reg)
         }
         // Other predicate families retain their existing codec/evaluator paths.
         _ => Ok(()),
@@ -309,22 +272,8 @@ fn dfu_feature_error(tag: &Tag, msg: &str) -> String {
 /// Decode an inline value of a ResourceOrIdArgument registry.
 pub fn decode(registry: &str, t: &Tag, reg: &Registries) -> Result<(), String> {
     match registry {
-        "minecraft:context_int_provider" | "minecraft:context_float_provider" => {
-            if is_number(t) {
-                return Ok(());
-            }
-            let ty = format!("{registry}_type");
-            let second = dispatch(t, reg, &ty, &|id, map, t| {
-                provider_fields(
-                    id,
-                    map,
-                    t,
-                    registry == "minecraft:context_int_provider",
-                    reg,
-                )
-            });
-            second.map_err(|e| either("Not a number".into(), e))
-        }
+        "minecraft:context_int_provider" => number::decode(t, true, reg),
+        "minecraft:context_float_provider" => number::decode(t, false, reg),
         "minecraft:predicate" => {
             dispatch(t, reg, "minecraft:loot_condition_type", &|id, map, t| {
                 predicate_fields(id, map, t, reg)
@@ -393,10 +342,22 @@ fn validate_modifier_patches(tag: &Tag, reg: &Registries, outer: bool) -> Result
         .as_deref()
         .map(|id| id.strip_prefix("minecraft:").unwrap_or(id))
     {
-        Some("set_count") => {
-            if let Some(count) = tag.get("count") {
-                provider_operand(count, true, reg).map_err(field_error)?;
-            }
+        Some("set_count") => number::operand(tag.get("count"), true, reg).map_err(field_error)?,
+        Some("set_damage") => {
+            number::operand(tag.get("damage"), false, reg).map_err(field_error)?
+        }
+        Some("limit_count") => number::range(tag.get("limit"), true, reg).map_err(field_error)?,
+        Some("enchanted_count_increase") => {
+            number::operand(tag.get("count"), false, reg).map_err(field_error)?
+        }
+        Some("enchant_with_levels") => {
+            number::operand(tag.get("levels"), true, reg).map_err(field_error)?
+        }
+        Some("set_ominous_bottle_amplifier") => {
+            number::operand(tag.get("amplifier"), true, reg).map_err(field_error)?
+        }
+        Some("set_random_dyes") => {
+            number::operand(tag.get("number_of_dyes"), true, reg).map_err(field_error)?
         }
         Some("set_components") => {
             // `SetComponentsFunction`'s patch field is the dispatched
