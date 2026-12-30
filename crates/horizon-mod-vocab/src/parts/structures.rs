@@ -6,9 +6,8 @@ pub(crate) fn installed_structure_type_list()
     installed().map_or(&[], |installed| installed.structure_types.as_slice())
 }
 
-pub(crate) fn installed_pool_element_types() -> &'static [(String, Arc<dyn crate::PoolElementType>)]
-{
-    installed().map_or(&[], |installed| installed.pool_element_types.as_slice())
+pub(crate) fn installed_pool_element_types() -> Vec<(String, Arc<dyn crate::PoolElementType>)> {
+    installed().map_or_else(Vec::new, |table| table.pool_element_types.clone())
 }
 
 pub(crate) fn installed_structure_candidate_list()

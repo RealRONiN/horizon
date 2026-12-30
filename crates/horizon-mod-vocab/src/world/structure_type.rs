@@ -456,7 +456,7 @@ pub trait PieceContext {
 // hidden: only the game reads the frozen registrar.
 #[doc(hidden)]
 pub fn pool_element_type_declarations() -> Vec<(String, Arc<dyn PoolElementType>)> {
-    crate::parts::installed_pool_element_types().to_vec()
+    crate::parts::installed_pool_element_types()
 }
 
 /// A registered API behaviour; the game builds its engine adapter at startup.
