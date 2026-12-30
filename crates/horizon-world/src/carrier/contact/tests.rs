@@ -455,6 +455,78 @@ fn structure_resting_on_floor_slides_and_rotates() {
 }
 
 #[test]
+fn a_slightly_tilted_turn_can_press_into_the_floor_or_lift_off() {
+    let local = BlockPos::new(0, 0, 1);
+    let support = BlockPos::new(0, -1, 1);
+    let geometry =
+        CarrierGeometry::new(7, vec![CarrierCell::new(local, VoxelShape::block())]).unwrap();
+    let floor = [Obstacle::world_block(support, VoxelShape::block())];
+    let pose = RigidTransform::identity_at(Vec3::ZERO).unwrap();
+    let turn = |tilt| {
+        geometry
+            .rotate_step(
+                &pose,
+                Vec3::new(tilt, 1.0, 0.0),
+                FIVE_DEGREES,
+                &floor,
+                &ContactBudget::default(),
+            )
+            .unwrap()
+    };
+    // At positive Z the initial vertical speed is -tilt * z times the
+    // angular speed. Even this small tilt drives the bottom into the floor.
+    let down = turn(1.0e-5);
+    assert_eq!(down.fraction, 0.0);
+    assert_eq!(
+        down.contacts,
+        [Contact {
+            uuid: 0,
+            local_cell: local,
+            obstacle_cell: support
+        }]
+    );
+    let up = turn(-1.0e-5);
+    assert_eq!(up.fraction, 1.0);
+    assert!(up.contacts.is_empty());
+}
+
+#[test]
+fn a_slightly_tilted_turn_that_reverses_vertical_motion_stops_before_penetrating() {
+    let geometry = CarrierGeometry::new(
+        7,
+        vec![CarrierCell::new(
+            BlockPos::new(6, 0, 0),
+            VoxelShape::block(),
+        )],
+    )
+    .unwrap();
+    let floor = [Obstacle::world_block(
+        BlockPos::new(6, -1, 0),
+        VoxelShape::from_box(Aabb::new(
+            Vec3::new(0.0, 0.0, -1.0),
+            Vec3::new(1.0, 1.0, 2.0),
+        ))
+        .unwrap(),
+    )];
+    let pose =
+        RigidTransform::new(Vec3::ZERO, Vec3::new(0.0, 0.0, -0.05), Rotation::IDENTITY).unwrap();
+    let axis = Vec3::new(-1.0e-5, 1.0, 0.0);
+    // All bottom corners initially lift. To first order in the tilt, the
+    // near edge rises by 1e-5 times 0.05 sin(a) - x (1 - cos(a)), which
+    // becomes negative before the end of the turn.
+    let hit = geometry
+        .rotate_step(&pose, axis, FIVE_DEGREES, &floor, &ContactBudget::default())
+        .unwrap();
+    assert!(0.0 < hit.fraction && hit.fraction < 1.0);
+    assert_eq!(hit.contacts.len(), 1);
+    assert!(!touches(
+        &geometry,
+        &pose.rotated(axis, FIVE_DEGREES * hit.fraction).unwrap(),
+        &floor
+    ));
+}
+
+#[test]
 fn pressed_against_wall_backs_off_and_turns_away() {
     let geometry = CarrierGeometry::new(7, two_full_cells()).unwrap();
     let wall = [Obstacle::world_block(
