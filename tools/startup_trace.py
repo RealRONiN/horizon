@@ -11,6 +11,13 @@ drawn, first frame in a world, the view filled).
     python3 tools/startup_trace.py --server 127.0.0.1:25565  # a server's join
     python3 tools/startup_trace.py --runs 3 --warm         # 3 later starts (caches built by a first one)
     python3 tools/startup_trace.py --runs 5 --stats       # named-step and RSS breakdown
+    python3 tools/startup_trace.py --linger 2 --floor 0 --keep start.json  # first two redraws
+
+For a title-screen hitch, inspect the handoff.* steps around renderer.world
+and title.shown. A queued world may build the renderer earlier. After handoff,
+compare the end of handoff.first_redraw with the start of handoff.second_redraw.
+handoff.idle and handoff.resize show time spent in those callbacks between draws.
+A gap alone cannot identify which part of the OS or game occupied that time.
 
 Every run gets fresh scratch folders (HORIZON_HOME, launcher and XDG dirs, the
 working directory where saves go); `--warm` keeps one scratch for all runs and
