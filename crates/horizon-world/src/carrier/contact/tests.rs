@@ -491,6 +491,74 @@ fn a_slightly_tilted_turn_can_press_into_the_floor_or_lift_off() {
 }
 
 #[test]
+fn a_slightly_tilted_turn_clears_neighbouring_floor_edges() {
+    let local = BlockPos::new(1, 0, 1);
+    let geometry =
+        CarrierGeometry::new(7, vec![CarrierCell::new(local, VoxelShape::block())]).unwrap();
+    let pose = RigidTransform::identity_at(Vec3::ZERO).unwrap();
+    let turn = |floor: &[Obstacle]| {
+        geometry
+            .rotate_step(
+                &pose,
+                Vec3::new(1.0e-5, 1.0, 0.0),
+                FIVE_DEGREES,
+                floor,
+                &ContactBudget::default(),
+            )
+            .unwrap()
+    };
+    // While the bottom presses down, the box turns toward +X and -Z.
+    // The neighbours on the other two sides only touch at the start.
+    let block = |x, z| Obstacle::world_block(BlockPos::new(x, -1, z), VoxelShape::block());
+    let floor = [block(0, 1), block(1, 2), block(1, 1)];
+    let open = turn(&floor[..2]);
+    assert_eq!(open.fraction, 1.0);
+    assert!(open.contacts.is_empty());
+    let pressed = turn(&floor);
+    assert_eq!(pressed.fraction, 0.0);
+    assert_eq!(
+        pressed.contacts,
+        [Contact {
+            uuid: 0,
+            local_cell: local,
+            obstacle_cell: BlockPos::new(1, -1, 1)
+        }]
+    );
+}
+
+#[test]
+fn a_tilted_axis_separates_the_edge_even_when_opposite_corners_approach_it() {
+    let geometry = CarrierGeometry::new(
+        7,
+        vec![CarrierCell::new(
+            BlockPos::new(0, 0, 0),
+            VoxelShape::block(),
+        )],
+    )
+    .unwrap();
+    let pose =
+        RigidTransform::new(Vec3::ZERO, Vec3::new(0.5, 0.5, 0.5), Rotation::IDENTITY).unwrap();
+    let floor = [Obstacle::world_block(
+        BlockPos::new(-1, -1, 0),
+        VoxelShape::block(),
+    )];
+    // One half of the cube moves toward -X and the other toward -Y.
+    // Rotation preserves 0.00001 x + y, nonnegative throughout the
+    // cube and negative everywhere inside the neighbouring floor block.
+    let turn = geometry
+        .rotate_step(
+            &pose,
+            Vec3::new(1.0e-5, 1.0, 0.0),
+            FIVE_DEGREES,
+            &floor,
+            &ContactBudget::default(),
+        )
+        .unwrap();
+    assert_eq!(turn.fraction, 1.0);
+    assert!(turn.contacts.is_empty());
+}
+
+#[test]
 fn a_slightly_tilted_turn_that_reverses_vertical_motion_stops_before_penetrating() {
     let geometry = CarrierGeometry::new(
         7,

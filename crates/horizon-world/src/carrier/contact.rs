@@ -538,12 +538,12 @@ enum PairState {
     Excluded { plane_holds: bool },
 }
 
-/// Can every carrier corner stay behind its current position along
-/// `normal` through this turn? A nearly parallel axis can still move a
-/// distant corner through the contact plane.
+/// Can every carrier corner stay behind the current support plane along
+/// `normal` throughout this turn?
 fn holds_for_turn(
     corners: &[Vec3; 8],
     normal: Vec3,
+    support: f64,
     unit_axis: Vec3,
     angle_rad: f64,
     pivot: Vec3,
@@ -552,12 +552,13 @@ fn holds_for_turn(
     // For a corner at r from the pivot, Rodrigues' formula gives the
     // displacement along the normal at angle a as sin(a)/angle_rad times
     // r · (tangent + (tangent × unit_axis) tan(a/2)). The factor is
-    // nonnegative and tan(a/2) is monotone over a signed five-degree
-    // turn, so the two endpoints bound the sign throughout the arc.
+    // in [0, 1] and tan(a/2) is monotone over a signed five-degree
+    // turn, so both endpoints fitting the available gap suffices.
     let chord = tangent.add_vector(tangent.cross(unit_axis).scale((angle_rad * 0.5).tan()));
     corners.iter().all(|corner| {
         let r = corner.subtract(pivot);
-        r.dot(tangent) <= 0.0 && r.dot(chord) <= 0.0
+        let gap = support - corner.dot(normal);
+        r.dot(tangent) <= gap && r.dot(chord) <= gap
     })
 }
 
@@ -591,7 +592,8 @@ fn rotation_pair_state(
     let corners = carrier.corners();
     let mut separation = f64::NEG_INFINITY;
     let mut closing = false;
-    let mut plane_holds = false;
+    let mut aligned_touch = false;
+    let mut separating_plane = false;
     for_each_sat_axis(&carrier.axes, |axis| {
         let offset = center_offset.dot(axis);
         let gap = offset.abs()
@@ -600,21 +602,19 @@ fn rotation_pair_state(
         separation = separation.max(gap);
         // Once a touching plane holds, later axes can still increase
         // separation for advancement but cannot make the pair close.
-        if plane_holds || gap.abs() > COLLISION_EPSILON {
+        if (aligned_touch && separating_plane) || gap.abs() > COLLISION_EPSILON {
             return;
         }
         if axis == unit_axis || axis == unit_axis.reverse() {
-            plane_holds = true;
+            aligned_touch = true;
+            separating_plane = true;
             return;
         }
         let normal = if offset >= 0.0 { axis } else { axis.reverse() };
         // Near alignment alone cannot establish that the plane holds.
-        if normal.dot(unit_axis).abs() >= 1.0 - 1.0e-9
-            && holds_for_turn(&corners, normal, unit_axis, angle_rad, pivot)
-        {
-            plane_holds = true;
-            return;
-        }
+        // At an edge another touching plane can keep the boxes apart
+        // even as this one closes. Check both regardless of axis order.
+        aligned_touch |= normal.dot(unit_axis).abs() >= 1.0 - 1.0e-9;
         let support = corners
             .iter()
             .map(|corner| corner.dot(normal))
@@ -631,11 +631,23 @@ fn rotation_pair_state(
             .fold(f64::NEG_INFINITY, f64::max);
         if rate > RATE_EPSILON {
             closing = true;
+        } else if !separating_plane
+            && holds_for_turn(&corners, normal, support, unit_axis, angle_rad, pivot)
+        {
+            separating_plane = true;
         }
     });
     if separation < -COLLISION_EPSILON {
         PairState::Blocked { overlap: true }
     } else if separation <= COLLISION_EPSILON {
+        // Different corners can approach the two sides of an edge.
+        // The projection along the rotation axis itself never changes,
+        // so disjoint interiors on that axis still rule out penetration.
+        let plane_holds = aligned_touch
+            && (separating_plane
+                || center_offset.dot(unit_axis).abs()
+                    >= projected_half(carrier.half, &carrier.axes, unit_axis)
+                        + projected_half(obstacle_half, &WORLD_AXES, unit_axis));
         if closing && !plane_holds {
             PairState::Blocked { overlap: false }
         } else {
