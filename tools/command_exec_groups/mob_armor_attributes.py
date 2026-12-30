@@ -64,6 +64,7 @@ def cases(cmd, setup):
             cmd(f'/data get entity {changed_op} Health 1000', expect_result=4960),
             cmd(f'/kill {changed_op}', expect_result=1)]
 
+    ops += _bounds(cmd)
     ops += _species(cmd)
     ops += _absorption(cmd)
 
@@ -83,6 +84,32 @@ def cases(cmd, setup):
             cmd(f'/kill {cow}', expect_result=1), cmd(f'/kill {walker}', expect_result=1),
             *setup('/setblock 14330 199 14330 air', '/forceload remove 14320 14320', '/tick unfreeze')]
     return ops
+
+
+def _bounds(cmd):
+    # Live NBT keeps raw bases until after the modifiers run, including
+    # through an unrelated /data edit and a rebuild after a speed change.
+    cow = '00004141-0000-0000-0000-000000000009'
+    raw = {'armor': (-2, 4), 'armor_toughness': (22, -4), 'max_absorption': (-2, 4),
+           'friction_modifier': (-2, 3)}
+    entries = ','.join(f'{{id:"minecraft:{name}",base:{base}d,modifiers:['
+                       f'{{id:"test:bonus",amount:{bonus}d,operation:"add_value"}}]}}'
+                       for name, (base, bonus) in raw.items())
+    ops = [cmd('/summon cow 14326.5 200 14326.5 {UUID:[I;16705,0,0,9],NoAI:1b,NoGravity:1b,'
+               'attributes:[' + entries + ']}', expect_result=1)]
+    for name, (base, bonus) in raw.items():
+        ops += [cmd(f'/attribute {cow} {name} base get', expect_result=base),
+                cmd(f'/attribute {cow} {name} get', expect_result=base + bonus)]
+    ops += [cmd(f'/data merge entity {cow} {{Silent:1b}}', expect_result=1),
+            cmd(f'/attribute {cow} movement_speed base set 0.1', expect_result=1),
+            cmd(f'/attribute {cow} armor get', expect_result=2),
+            cmd(f'/data get entity {cow} attributes[{{id:"minecraft:armor_toughness"}}].base',
+                expect_result=22),
+            cmd(f'/damage {cow} 6 minecraft:mob_attack', expect_result=1),
+            cmd(f'/data get entity {cow} Health 1000', expect_result=4258),
+            cmd(f'/kill {cow}', expect_result=1)]
+    return ops
+
 
 def _species(cmd):
     rabbit = '00004141-0000-0000-0000-000000000004'

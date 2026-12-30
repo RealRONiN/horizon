@@ -7,7 +7,7 @@ use horizon_world::attribute_map::ValueKind;
 use horizon_world::attributes::entity::{Catalog, EntityAttributes};
 use horizon_world::attributes::{Instance, Observer};
 pub use maps::{
-    ATTRIBUTES, ensure_map, ensure_pending, equipment_changed, load, restore_operations,
+    ATTRIBUTES, ensure_map, ensure_pending, equipment_changed, load, load_live, restore_operations,
 };
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -292,6 +292,26 @@ mod tests {
         mob.attrs.max_health = 1000.0;
         mob.health = 1000.0;
         (mob, catalog)
+    }
+
+    #[test]
+    fn only_a_world_load_clamps_a_base_before_applying_modifiers() {
+        let mut tag = horizon_core::nbt::parse_snbt(
+            r#"{attributes:[{id:"minecraft:armor_toughness",base:-2d,modifiers:[
+                {id:"test:bonus",amount:4d,operation:"add_value"}]}]}"#,
+        )
+        .unwrap()
+        .0;
+        let (mut mob, catalog) = pig(0.0, 0.0);
+        load_live(&mut mob, &catalog, &mut tag.clone());
+        assert_eq!(values(&mob), (0.0, 2.0));
+        mob.extra.live.invalidate();
+        restore_operations(&mut mob);
+        assert_eq!(values(&mob), (0.0, 2.0));
+
+        let (mut from_disk, catalog) = pig(0.0, 0.0);
+        load(&mut from_disk, &catalog, &mut tag);
+        assert_eq!(values(&from_disk), (0.0, 4.0));
     }
 
     #[test]

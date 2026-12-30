@@ -59,9 +59,20 @@ pub fn ensure_pending(mob: &mut Mob, catalog: &Arc<Catalog>) {
     }
 }
 
-/// `AttributeMap.apply` loads the saved entries into the existing
-/// map. A fresh spawn or save gets a map only if it names one of these attributes.
+/// A world load can lose a mod that widened an attribute's bounds.
 pub fn load(mob: &mut Mob, catalog: &Arc<Catalog>, tag: &mut Tag) {
+    apply(mob, catalog, tag, true);
+}
+
+/// A summon or a live NBT edit keeps the raw base. Vanilla applies the
+/// bounds to the final value, after the modifiers have run.
+pub fn load_live(mob: &mut Mob, catalog: &Arc<Catalog>, tag: &mut Tag) {
+    apply(mob, catalog, tag, false);
+}
+
+/// `AttributeMap.apply` loads entries into the existing map. A fresh
+/// spawn or save gets a map only if it names one of these attributes.
+fn apply(mob: &mut Mob, catalog: &Arc<Catalog>, tag: &mut Tag, from_disk: bool) {
     use sulfur_cube::ARCHETYPE_ATTRIBUTES;
     let sulfur = mob.species() == Species::SulfurCube;
     let mut map = mob.extra.armor_attributes.take();
@@ -93,12 +104,17 @@ pub fn load(mob: &mut Mob, catalog: &Arc<Catalog>, tag: &mut Tag) {
             let Some(map) = map.as_mut() else {
                 return true;
             };
+            let base = float(entry.get("base")).unwrap_or(0.0);
             let packed = Packed {
-                base: crate::living_attributes::loaded_base(
-                    name,
-                    catalog.attribute(key).definition,
-                    float(entry.get("base")).unwrap_or(0.0),
-                ),
+                base: if from_disk {
+                    crate::living_attributes::loaded_base(
+                        name,
+                        catalog.attribute(key).definition,
+                        base,
+                    )
+                } else {
+                    base
+                },
                 modifiers: crate::living_attributes::saved_modifiers(entry),
             };
             let Some(Ok(())) = map.edit(key, |a, o| a.apply(&packed, o)) else {
@@ -187,14 +203,24 @@ pub fn restore_operations(mob: &mut Mob) {
 
 fn restore_instances(mob: &Mob, map: &EntityAttributes, live: &mut LivingAttributes, full: bool) {
     for name in ATTRIBUTES {
-        let Some(value) = map.catalog().id(name).and_then(|key| map.instance(key)) else {
+        let Some(key) = map.catalog().id(name) else {
+            continue;
+        };
+        let Some(value) = map.instance(key) else {
             continue;
         };
         // AttributeInstance.apply can leave a modifier in its old operation
         // even after the same id was replaced or removed. Transient
         // modifiers also survive a reload without being packed. Only an
-        // instance with one operation per permanent id can stay lazy.
+        // instance with one operation per permanent id and a base that
+        // survives a lazy reload unchanged can stay lazy.
         if !full
+            && map
+                .catalog()
+                .attribute(key)
+                .definition
+                .sanitize(value.base_value())
+                == value.base_value()
             && Operation::ALL
                 .into_iter()
                 .flat_map(|op| value.operation_modifiers(op))
