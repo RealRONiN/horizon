@@ -927,7 +927,7 @@ impl Game<'_> {
         }
         self.fns.resources = resources;
         self.fns.replace_store(store);
-        self.sync_function_registries(stack);
+        self.sync_function_registries();
     }
     /// The item and block tags the world's packs define, as `TagLoader` binds
     /// them into the registries before the functions compile: the item and
@@ -1050,7 +1050,7 @@ impl Game<'_> {
         ids.dedup();
         self.ui.registries.recipes = ids;
     }
-    pub(super) fn sync_function_registries(&mut self, stack: &PackStack) {
+    pub(super) fn sync_function_registries(&mut self) {
         self.sync_schedule_registry();
         self.sync_enchantment_registries();
         self.sync_recipe_registries();
