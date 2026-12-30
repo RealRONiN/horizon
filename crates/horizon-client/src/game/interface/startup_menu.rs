@@ -31,6 +31,7 @@ pub(super) struct StartupMenu {
     selection: AppendSelection,
     /// Narrator candidate, admitted only once Game can supply a ClientHost.
     pending_narrator_toast: Option<horizon_client::toasts::SystemToast>,
+    pub(super) left_exclusive: bool,
     /// The screens' narration, handed to the game with the title (which
     /// stays the screen already opened).
     narration: horizon_client::screen_narrator::ScreenNarrator,
@@ -191,6 +192,18 @@ impl StartupMenu {
                 game.show_title_with_registry(title);
             }
             None => game.title = None,
+        }
+        if self.left_exclusive {
+            use horizon_client::{text::Text, toasts::SystemToast};
+            let notice = SystemToast::new(
+                Text::tr("horizon.window.recovered_title", &[]),
+                Some(Text::tr("horizon.window.recovered_message", &[])),
+            );
+            if let Some(toast) = game.add_system_toast(notice)
+                && let Some(title) = &mut game.title
+            {
+                title.apply_toast(toast);
+            }
         }
         game.pending_entry = self.pending.take();
         // The player went elsewhere while the game loaded.
