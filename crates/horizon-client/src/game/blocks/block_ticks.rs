@@ -892,7 +892,8 @@ fn block_may_hold(
             let mask = chunks
                 .get(&key)
                 .map_or(horizon_client::section_mask::SectionMask::EMPTY, |chunk| {
-                    cache.get(key, chunk, &mut pred)
+                    // Cache once under the stored key that chunk removal prunes.
+                    cache.get(chunks.canonical(key), chunk, &mut pred)
                 });
             *memo = Some(LastSectionMask { key, cursor, mask });
             mask
