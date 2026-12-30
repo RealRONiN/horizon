@@ -21,7 +21,6 @@ mod viewed_areas;
 
 use super::{
     Game,
-    initial_spawn::JoinSpawn,
     native_living_effects::{active_effect, mob_effect},
     shield::OFFHAND_SLOT,
 };
@@ -3825,9 +3824,9 @@ impl Game<'_> {
                 host.hub
                     .guest(conn)
                     .filter(|g| super::Dim::from_name(g.dimension) == super::Dim::Overworld)
-                    .map(|g| JoinSpawn::Returning(g.position))
+                    .map(|g| super::initial_spawn::JoinSpawn::Returning(g.position))
             } else {
-                Some(JoinSpawn::Searching(None))
+                Some(super::initial_spawn::JoinSpawn::Searching(None))
             };
             if let Some(mut placement) = placement {
                 let Some(feet) = placement.ready(self, spawn) else {
@@ -3953,7 +3952,7 @@ impl Game<'_> {
             if !waiting {
                 continue;
             }
-            let mut placement = JoinSpawn::resume(state, chosen, returning);
+            let mut placement = super::initial_spawn::JoinSpawn::resume(state, chosen, returning);
             let Some(feet) = placement.ready(self, spawn) else {
                 placement.defer(self, conn, entities, spawn, renamed);
                 continue;
