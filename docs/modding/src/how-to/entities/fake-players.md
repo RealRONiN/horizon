@@ -48,8 +48,10 @@ Each flag works independently. Enable just the ones the farm needs.
 The last three flags need chunks that already tick or `chunk_tickets`. Normal game rules,
 spectator checks and the server's pause-when-empty setting still apply.
 
-`set_fake_presence` replaces all four choices and returns the previous ones. The next
-simulation pass uses the new choices. On refusal the call returns `ActionRefused::NotFake`
+`set_fake_presence` replaces all four choices and returns the previous ones. The server
+uses the new choices on its next simulation pass. With regions enabled, each region reads
+the most recent positions and choices published by the server at the start of its tick.
+On refusal the call returns `ActionRefused::NotFake`
 for a real player, `Stale` for a missing, departing or out-of-level fake, or `Busy` inside
 a guest turn, action or transaction. The example skips the change on any of these errors.
 Retrieving the same fake keeps its choices. Pass `FakePlayerPresence::default()` to turn

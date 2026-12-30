@@ -2511,7 +2511,6 @@ impl Game<'_> {
             // The chunks kept loaded whatever the distance (`/forceload`, a mod's ticket) in the sections this
             // region owns are its streamer's to keep.
             sync_region_forced(&self.streaming, &set.shared, slot.uid, w);
-            sync_region_fakes(self.lan.as_ref(), &set.shared, slot.uid, w);
             hand_portal_tickets(&mut self.tickets, &set.shared, slot.uid, w);
             self.serve_waiting_joins(w, slot.uid, &set.shared, &joins);
             w.copy_distances_from(self);
@@ -2538,7 +2537,6 @@ impl Game<'_> {
                     w.take_save_ask(save);
                 }
                 sync_region_forced(&self.streaming, &set.shared, slot.uid, w);
-                sync_region_fakes(self.lan.as_ref(), &set.shared, slot.uid, w);
                 // What split off with it may be ground a join waits on.
                 self.serve_waiting_joins(w, slot.uid, &set.shared, &joins);
             }
@@ -4402,20 +4400,19 @@ fn hand_portal_tickets(
     w.tickets.give_portal_tickets(handed);
 }
 
-/// Give the worker only simulation inputs on ground it owns. The mod can still
-/// find, move or discard the same fake on the server at the next server tick.
-fn sync_region_fakes(
-    server: Option<&super::lan::LanHost>,
-    shared: &SetShared,
-    uid: RegionId,
-    w: &mut Game<'_>,
-) {
-    let Some(shell) = &mut w.lan else { return };
-    shell.region_fakes.clear();
-    if let Some(host) = server {
+impl Game<'_> {
+    /// Read the latest published inputs on this region's ground at every tick,
+    /// even when the server could not borrow the region between ticks.
+    pub(super) fn read_region_fakes(&mut self, fakes: &[super::lan::PresentFake]) {
+        let (Some(link), Some(shell)) = (&self.regions.link, &mut self.lan) else {
+            return;
+        };
+        shell.region_fakes.clear();
         shell.region_fakes.extend(
-            host.present_fakes_in(w.dim.id())
-                .filter(|p| region_owns(shared, uid, &w.regions.area, p.at)),
+            fakes
+                .iter()
+                .filter(|p| region_owns(&link.shared, link.id, &self.regions.area, p.at))
+                .cloned(),
         );
     }
 }
@@ -6944,34 +6941,53 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_farm_bot_activates_spawners_only_on_the_region_that_owns_its_chunk() {
-        with_worker_region(Dim::Overworld, |worker, _| {
-            let link = worker.regions.link.clone().unwrap();
-            let mut root = worker.lan.as_ref().unwrap().region_shell();
-            let pos = Vec3::new(0.5, 64.0, 0.5);
-            let motion = horizon_client::motion::PlayerMotion::new(worker.motion, pos).unwrap();
-            let mut bot = horizon_client::lan::guest::Guest::connectionless(
-                900,
-                900,
-                "farm".into(),
-                900,
-                pos.components(),
-                motion,
-            );
-            bot.dimension = worker.dim.id().into();
-            bot.fake_presence.spawners = true;
-            bot.fake_presence.natural_spawning = true;
-            root.hub.guests.push(bot);
-            let near = |game: &Game<'_>, x| game.alive_player_near(x, 64.0, 0.5, 1.0);
-            assert!(!near(worker, 0.5));
-            sync_region_fakes(Some(&root), &link.shared, link.id, worker);
-            assert!(near(worker, 0.5));
-            assert!(worker.spawning_players().iter().any(|p| p.uuid == 900));
-            assert!(worker.level_players().iter().all(|p| p.uuid != 900));
-            root.hub.guests.update(0, |g| g.position[0] = 2048.5);
-            sync_region_fakes(Some(&root), &link.shared, link.id, worker);
-            assert!(!near(worker, 0.5));
-            assert!(!near(worker, 2048.5));
-            assert!(worker.spawning_players().iter().all(|p| p.uuid != 900));
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            region_of_two_far_players(|worker, mut home, _, _| {
+                home.regions.worker = false;
+                home.regions.global = Arc::clone(&worker.regions.global);
+                home.regions.tasks = Arc::clone(&worker.regions.tasks);
+                home.dim = worker.dim;
+                let mut root = worker.lan.as_ref().unwrap().region_shell();
+                let pos = Vec3::new(0.5, 64.0, 12.5);
+                let motion = horizon_client::motion::PlayerMotion::new(worker.motion, pos).unwrap();
+                let mut bot = horizon_client::lan::guest::Guest::connectionless(
+                    900,
+                    900,
+                    "farm".into(),
+                    900,
+                    pos.components(),
+                    motion,
+                );
+                bot.dimension = worker.dim.id().into();
+                bot.fake_presence.spawners = true;
+                bot.fake_presence.natural_spawning = true;
+                root.hub.guests.push(bot);
+                home.lan = Some(root);
+                let near = |game: &Game<'_>, x| game.alive_player_near(x, 64.0, 12.5, 1.0);
+                assert!(!near(worker, 0.5));
+                // The region keeps ticking without ever handing its game back to the server.
+                home.publish_global();
+                worker.read_global();
+                assert!(near(worker, 0.5));
+                assert!(worker.spawning_players().iter().any(|p| p.uuid == 900));
+                assert!(worker.level_players().iter().all(|p| p.uuid != 900));
+                let guests = &mut home.lan.as_mut().unwrap().hub.guests;
+                guests.update(0, |g| g.position[0] = 2048.5);
+                home.publish_global();
+                worker.read_global();
+                assert!(!near(worker, 0.5));
+                assert!(!near(worker, 2048.5));
+                assert!(worker.spawning_players().iter().all(|p| p.uuid != 900));
+                let guests = &mut home.lan.as_mut().unwrap().hub.guests;
+                guests.update(0, |g| g.position[0] = 0.5);
+                home.publish_global();
+                worker.read_global();
+                assert!(near(worker, 0.5));
+                home.lan.as_mut().unwrap().hub.guests.remove(0);
+                home.publish_global();
+                worker.read_global();
+                assert!(!near(worker, 0.5));
+            });
         });
     }
 

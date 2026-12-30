@@ -53,6 +53,7 @@ use horizon_protocol::{
 };
 use horizon_world::block_collision::BlockCollisionRegistry;
 use std::{collections::HashMap, sync::Arc, time::Instant};
+pub(super) use viewed_areas::PresentFake;
 
 /// The settings of the open world (WorldOptionsScreen's multiplayer section).
 #[derive(Clone, Copy, Debug)]
@@ -77,7 +78,7 @@ pub(super) struct PlayerKit {
 pub(super) struct LanHost {
     pub hub: Hub,
     /// Read-only simulation positions for root-owned bots on a region's ground.
-    pub(in crate::game) region_fakes: Vec<viewed_areas::PresentFake>,
+    pub(in crate::game) region_fakes: Vec<PresentFake>,
     /// Connection whose spawn-location listeners can set visibility before placement.
     pub(super) placing: Option<u32>,
     /// The mods heard that everyone still here leaves with the server.

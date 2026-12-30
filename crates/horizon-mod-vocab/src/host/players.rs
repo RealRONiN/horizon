@@ -2042,7 +2042,8 @@ pub trait PlayersBackendMut {
     /// Side: server.
     /// Replace a fake player's participation in level simulation, returning the previous
     /// choices. A new fake starts with all four off. Retrieving it again keeps the choices.
-    /// The next simulation pass sees the change. Use `FakePlayerPresence::default()` to
+    /// The server uses the change on its next simulation pass. Each region reads the
+    /// latest published choices at the start of its tick. Use `FakePlayerPresence::default()` to
     /// opt out. Refuses real players (`NotFake`), stale, departing or out-of-level
     /// players (`Stale`) and calls during a guest turn, action or transaction (`Busy`).
     /// Call from `server_tick` after placing the fake.
