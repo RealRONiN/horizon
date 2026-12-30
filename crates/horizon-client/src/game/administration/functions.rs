@@ -820,6 +820,8 @@ impl Game<'_> {
         // functions compile; on a world's first open they joined the catalog
         // only after the commands' registries were built.
         self.sync_damage_type_registry();
+        // The same for the packs' worldgen ids and tags (`execute if biome ... #tag`).
+        self.sync_worldgen_registries(stack);
         // The same candidate the prepare step checked: on a world's first open its item tags
         // are not in the live tables yet.
         let (mut registries, errors) = self.check_slot_sources(&store);
@@ -1092,6 +1094,13 @@ impl Game<'_> {
         if self.cmds.vanilla_disabled {
             reg.datapacks_disabled.insert(0, "vanilla".into());
         }
+    }
+
+    /// The worldgen ids and tags the world's packs add. `RegistryDataLoader` loads
+    /// them before `ServerFunctionLibrary` compiles, so a function that names a
+    /// pack's own `#tag` parses on the world's first open.
+    fn sync_worldgen_registries(&mut self, stack: &PackStack) {
+        let reg = &mut self.ui.registries;
         // A pack's worldgen ids join the completion registries
         // (`command-registries.json` lists only the game's own), and so do
         // its worldgen tag ids for the `#tag` completions. The packs are the
