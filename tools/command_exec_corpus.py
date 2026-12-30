@@ -737,6 +737,28 @@ def entities():
         cmd('/data get entity @e[tag=attr,limit=1] Health'),
         cmd('/attribute @e[tag=attr,limit=1] minecraft:attack_damage base get'),
         cmd('/kill @e[tag=attr]'),
+        # The generic attributes on the living entity are also the command's
+        # base, value and modifier store, before and after /data reloads it.
+        cmd('/summon minecraft:cow 4.5 210 8.5 {Tags:["attr"],NoAI:1b,NoGravity:1b,'
+            'attributes:[{id:"minecraft:scale",base:2.0d,modifiers:['
+            '{id:"test:wide",amount:0.5d,operation:"add_multiplied_base"}]}]}'),
+        cmd('/attribute @e[tag=attr,limit=1] minecraft:scale base get'),
+        cmd('/attribute @e[tag=attr,limit=1] minecraft:scale get'),
+        cmd('/attribute @e[tag=attr,limit=1] minecraft:scale modifier value get test:wide 100'),
+        cmd('/attribute @e[tag=attr,limit=1] minecraft:scale modifier add test:wide 1 add_value'),
+        # AttributeInstance.apply keeps modifiers omitted by the new list.
+        cmd('/data merge entity @e[tag=attr,limit=1] {attributes:[{id:"minecraft:scale",base:4.0d}]}'),
+        cmd('/attribute @e[tag=attr,limit=1] minecraft:scale get'),
+        # A change of operation followed by a second reload keeps the
+        # resident instance, including its previous operation bucket.
+        cmd('/data merge entity @e[tag=attr,limit=1] {attributes:[{id:"minecraft:scale",base:4.0d,'
+            'modifiers:[{id:"test:wide",amount:0.25d,operation:"add_value"}]}]}'),
+        cmd('/data merge entity @e[tag=attr,limit=1] {Silent:1b}'),
+        cmd('/attribute @e[tag=attr,limit=1] minecraft:scale get 1000'),
+        cmd('/attribute @e[tag=attr,limit=1] minecraft:scale modifier remove test:wide'),
+        cmd('/data get entity @e[tag=attr,limit=1] attributes[{id:"minecraft:scale"}]'),
+        cmd('/attribute @e[tag=attr,limit=1] minecraft:scale get'),
+        cmd('/kill @e[tag=attr]'),
         # A summoned mob is not persistent: vanilla never calls
         # `Mob.setPersistenceRequired` for a mob it spawns (#2787).
         cmd('/summon minecraft:zombie 4.5 210 12.5'),

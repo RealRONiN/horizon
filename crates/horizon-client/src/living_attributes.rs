@@ -333,6 +333,58 @@ impl LivingAttributes {
         self.invalidate();
     }
 
+    /// `AttributeMap.apply` when `EntityDataAccessor.setData` loads the existing
+    /// living entity. Omitted entries survive. `AttributeInstance.apply` can
+    /// also keep a modifier in its old operation after its id changes operation,
+    /// so packing and rebuilding would lose part of the next computed value.
+    pub fn reloaded(
+        &self,
+        incoming: &Self,
+        catalog: &Arc<Catalog>,
+        entity: &str,
+        seed: impl FnOnce() -> Vec<Tag>,
+    ) -> Result<Option<Self>> {
+        if self.saved.is_none() && self.transient.is_none() {
+            return Ok(None);
+        }
+        let mut map = if let Some(live) = self.built() {
+            let mut map = live.clone();
+            apply_entries(&mut map, &seed(), BaseSource::Live)?;
+            map
+        } else {
+            self.build(catalog, entity, seed())?
+        };
+        if let Some(list) = &incoming.saved {
+            apply_entries(&mut map, list, BaseSource::Saved)?;
+        }
+        // Keep only entries this store owns. Copying the seed into saved
+        // would undo later changes in finalize when the map is rebuilt.
+        let saved: Vec<_> = map
+            .instances()
+            .filter(|(_, key, _)| {
+                self.saved_entry(key.name()).is_some() || incoming.saved_entry(key.name()).is_some()
+            })
+            .map(|(_, key, value)| packed_entry(key.name(), value, true))
+            .collect();
+        // A loaded permanent modifier can replace a mod's transient one.
+        // Don't bring the displaced modifier back on the next rebuild.
+        let mut transient = self.transient.clone();
+        if let Some(entries) = &mut transient {
+            entries.retain(|(name, modifier)| {
+                map.lookup(map.key(name).as_ref())
+                    .and_then(|h| map.instance(&h).ok())
+                    .and_then(|v| v.modifier(modifier.id()))
+                    .is_some_and(|m| m.same_identity(modifier))
+            });
+        }
+        Ok(Some(Self {
+            map: OnceLock::from(Box::new(map)),
+            saved: (!saved.is_empty()).then(|| saved.into_boxed_slice()),
+            transient: transient.filter(|entries| !entries.is_empty()),
+            worn: self.worn.clone(),
+        }))
+    }
+
     /// Forgets the loaded attributes the entity type has no instance of, as
     /// `AttributeMap.apply` skips them and `pack` never writes them.
     pub fn retain_supplier(&mut self, catalog: &Catalog, entity: &str) {
@@ -852,6 +904,36 @@ mod tests {
             .unwrap(),
         );
         new_live(&catalog, "minecraft:player").unwrap()
+    }
+
+    #[test]
+    fn reloading_an_entity_replaces_only_the_named_transient_modifier() {
+        let name = "test:capacity";
+        let entity = "minecraft:player";
+        let catalog = player(name, 100.0).catalog().clone();
+        let mut resident = LivingAttributes::default();
+        for (id, amount) in [("test:changed", 3.0), ("test:kept", 5.0)] {
+            let modifier = Modifier::new(id, amount, Operation::AddValue).unwrap();
+            resident.keep_transient(name, id, Some(modifier));
+        }
+        let read = |live: &LivingAttributes| {
+            live.read(&catalog, entity, name, ValueKind::Computed, Vec::new)
+        };
+        assert_eq!(read(&resident), Some(28.0));
+        let mut incoming = LivingAttributes::default();
+        let value = Modifier::new("test:changed", 7.0, Operation::AddValue).unwrap();
+        incoming
+            .edit(&catalog, entity, name, true, Vec::new, |v, o| {
+                v.add_permanent(value, o)
+            })
+            .unwrap();
+        let mut live = resident
+            .reloaded(&incoming, &catalog, entity, Vec::new)
+            .unwrap()
+            .unwrap();
+        assert_eq!(read(&live), Some(32.0));
+        live.invalidate();
+        assert_eq!(read(&live), Some(32.0));
     }
 
     /// arismoko/horizon#3728: with a mod's widened bounds, a base past vanilla's survives a
