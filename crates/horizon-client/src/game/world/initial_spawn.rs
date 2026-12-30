@@ -931,6 +931,7 @@ mod server_spawn_tests {
     #[ignore = "daily"]
     fn a_returning_guest_waits_for_its_spawn_area() {
         with_guests(|game| {
+            game.world_root = game.save.root.clone();
             let root = game.world_root.clone();
             game.lan
                 .as_mut()
