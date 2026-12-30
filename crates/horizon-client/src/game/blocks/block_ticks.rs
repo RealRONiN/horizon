@@ -308,12 +308,17 @@ impl Game<'_> {
                     senses,
                 )
             };
-            // Keep the players, carts and projectiles in contact order. A
-            // neighbour update can put a sensor under the very next one, so
-            // consult the mask at each contact, never filter the list ahead.
-            for pos in scratch.inside.drain(..) {
-                if any_sensing && may_sense(&level.world.chunks, pos) {
-                    b.entity_inside(level, ticks, pos);
+            // Keep the players, carts and projectiles in contact order. An
+            // empty section cannot change during a skipped run. For a possible
+            // hit, each contact reads the live state and the next run checks
+            // its mask again in case a neighbour update added a sensor.
+            if any_sensing {
+                for run in scratch.inside.chunk_by(|a, b| a.section() == b.section()) {
+                    if may_sense(&level.world.chunks, run[0]) {
+                        for &pos in run {
+                            b.entity_inside(level, ticks, pos);
+                        }
+                    }
                 }
             }
             // The touched blocks go once each, in (x, y, z) order. Only an
@@ -889,12 +894,13 @@ fn block_may_hold(
     let mask = match memo {
         Some(last) if last.key == key && last.cursor == cursor => last.mask,
         _ => {
-            let mask = chunks
-                .get(&key)
-                .map_or(horizon_client::section_mask::SectionMask::EMPTY, |chunk| {
+            let mask = chunks.get(&key).map_or(
+                horizon_client::section_mask::SectionMask::EMPTY,
+                |chunk| {
                     // Cache once under the stored key that chunk removal prunes.
                     cache.get(chunks.canonical(key), chunk, &mut pred)
-                });
+                },
+            );
             *memo = Some(LastSectionMask { key, cursor, mask });
             mask
         }
