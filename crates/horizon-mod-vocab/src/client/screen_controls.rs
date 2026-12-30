@@ -137,7 +137,7 @@ pub enum LabelLayout {
 #[non_exhaustive]
 pub struct WidgetState {
     /// Identifies the retained group within this mod. Direct drawing defaults to group zero.
-    pub group: usize,
+    pub group: u64,
     /// Index in the mod's widget group.
     pub id: usize,
     /// Whether the control accepts input.

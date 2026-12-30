@@ -418,13 +418,14 @@ fn over([x, y, w, h]: [f32; 4], [px, py]: [f32; 2]) -> bool {
 
 /// Allocated per group, including for copies that can be drawn alongside the original.
 #[derive(Debug)]
-struct GroupId(usize);
+struct GroupId(u64);
 
 impl Default for GroupId {
     fn default() -> Self {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static NEXT: AtomicUsize = AtomicUsize::new(1);
-        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+        use std::hash::{BuildHasher, RandomState};
+        // A fresh seed gives this group its own token without a global registry.
+        // Zero belongs to direct draws outside a retained group.
+        Self(RandomState::new().hash_one(0u8).max(1))
     }
 }
 
