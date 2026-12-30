@@ -1528,6 +1528,20 @@ impl Game<'_> {
             &Patch::new(patch),
         ))
     }
+    /// `ItemCommands.applyModifier`: the source's level and position apply
+    /// to every provider in the modifier, including its nested functions.
+    fn command_item_modifier(
+        &mut self,
+        modifier: ItemModifier<'_>,
+        stack: ItemStack,
+        rng: &mut horizon_core::random::LegacyRandom,
+        this: Option<&horizon_client::advancements::EntityView>,
+        origin: [f64; 3],
+    ) -> Option<ItemStack> {
+        horizon_world::loot::with_native_loot_place(self.hit_place(Some(origin)), || {
+            self.apply_item_modifier(modifier, Some(stack), rng, this, origin, 0)
+        })
+    }
     /// One item modifier (a typed object, a list or a datapack reference)
     /// applied to a stack; `None` when the stack ends up empty.
     fn apply_item_modifier(
@@ -1958,13 +1972,12 @@ impl Game<'_> {
                         candidate,
                         &mut selected,
                         |g, current| {
-                            g.apply_item_modifier(
+                            g.command_item_modifier(
                                 modifier,
-                                Some(current),
+                                current,
                                 &mut rng,
                                 view.as_ref(),
                                 source.pos,
-                                0,
                             )
                             .map(|mut s| {
                                 s.count = s.count.min(g.stack_max_size(&s));
@@ -1986,13 +1999,12 @@ impl Game<'_> {
                 let current = self
                     .slot_get(slot)
                     .unwrap_or_else(|| ItemStack::new("minecraft:air", 0));
-                let new = self.apply_item_modifier(
+                let new = self.command_item_modifier(
                     modifier,
-                    Some(current.clone()),
+                    current.clone(),
                     &mut rng,
                     view.as_ref(),
                     source.pos,
-                    0,
                 );
                 // CountingModifier: every slot set counts, changed or not;
                 // ItemStack.limitSize to the (new) max stack size.
@@ -2114,13 +2126,12 @@ impl Game<'_> {
                     .into_iter()
                     .map(|s| {
                         s.and_then(|s| {
-                            self.apply_item_modifier(
+                            self.command_item_modifier(
                                 modifier,
-                                Some(s),
+                                s,
                                 &mut rng,
                                 view.as_ref(),
                                 source.pos,
-                                0,
                             )
                         })
                     })

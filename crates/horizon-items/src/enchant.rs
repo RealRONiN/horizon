@@ -1692,6 +1692,14 @@ impl Enchantments {
             }
             "minecraft:random_chance" => {
                 let chance = match &c["chance"] {
+                    v if matches!(
+                        v["type"].as_str(),
+                        Some("minecraft:environment_attribute" | "environment_attribute")
+                    ) =>
+                    {
+                        horizon_world::loot::number_math::environment_float(v, ctx.place)
+                            .unwrap_or(0.0)
+                    }
                     Value::Object(o)
                         if o.get("type").and_then(Value::as_str)
                             == Some("minecraft:enchantment_level") =>
@@ -1736,7 +1744,10 @@ impl Enchantments {
 /// Whether an effect's `requirements` need more than the enchantment's level and a random draw.
 fn asks_context(c: &Value) -> bool {
     match c["type"].as_str().or(c["condition"].as_str()) {
-        Some("minecraft:random_chance") => false,
+        Some("minecraft:random_chance") => matches!(
+            c["chance"]["type"].as_str(),
+            Some("minecraft:environment_attribute" | "environment_attribute")
+        ),
         Some("minecraft:inverted") => asks_context(&c["term"]),
         Some("minecraft:all_of" | "minecraft:any_of") => c["terms"]
             .as_array()
@@ -3103,6 +3114,45 @@ pub mod tests {
             ..Default::default()
         };
         assert!(e.condition(&empty_fluid, 1, &in_place, &mut r));
+    }
+
+    #[test]
+    fn environment_chance_reads_the_effects_place() {
+        use horizon_world::{
+            environment_attributes::AttributeMap,
+            environment_system::Builder,
+            loot::{LootEnvironment, LootLevel, LootPlace},
+        };
+        let condition = json!({"type":"minecraft:random_chance", "chance":{
+            "type":"minecraft:environment_attribute", "attribute":"visual/star_brightness"
+        }});
+        let enchantments = sample();
+        for (brightness, passes) in [(0.0, false), (1.0, true)] {
+            let biome = AttributeMap::parse(&json!({"visual/star_brightness":brightness})).unwrap();
+            let mut system = Builder::default();
+            system.biome_layer([&biome]);
+            let place = LootPlace {
+                origin: Some([8.5, 70.0, -1.0]),
+                level: Some(LootLevel {
+                    environment: Some(LootEnvironment {
+                        system: system.build().into(),
+                        biome: Some(biome),
+                        weather: (0.0, 0.0),
+                        held_time: None,
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let context = EffectContext {
+                place: Some(&place),
+                ..Default::default()
+            };
+            assert_eq!(
+                enchantments.condition(&condition, 1, &context, &mut LegacyRandom::new(1)),
+                passes
+            );
+        }
     }
 
     /// A `damage_protection` effect gated on `location_check` fires only

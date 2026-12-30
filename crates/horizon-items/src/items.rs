@@ -2749,6 +2749,10 @@ pub fn int_provider_with(
         if value.is_number() {
             return true;
         }
+        if let Some(id) = value.as_str() {
+            return horizon_world::loot::number_math::named(id, int, |v| known(v, int))
+                .unwrap_or(false);
+        }
         let object = match value.as_object() {
             Some(object) => object,
             None => return false,
@@ -2756,6 +2760,9 @@ pub fn int_provider_with(
         let kind = full(object.get("type").and_then(Value::as_str).unwrap_or(""));
         let field = |key: &str, integer| object.get(key).is_some_and(|v| known(v, integer));
         match kind.as_ref() {
+            "minecraft:environment_attribute" => value["attribute"].as_str().is_some_and(|id| {
+                horizon_world::loot::number_math::number_attribute(id, int).is_ok()
+            }),
             "minecraft:constant" => field("value", int),
             "minecraft:uniform" => field("min", int) && field("max", int),
             "minecraft:from_float" => int && field("input", false),
@@ -2854,6 +2861,10 @@ impl<R: RandomSource> LootContext<'_, R> {
     }
     fn number(v: &Value, random: &mut R) -> f32 {
         match v {
+            Value::String(id) => {
+                horizon_world::loot::number_math::named(id, false, |v| Self::number(v, random))
+                    .unwrap_or(0.0)
+            }
             Value::Number(n) => n.as_f64().unwrap_or(0.0) as f32,
             Value::Object(o) => match &*full(
                 o.get("type")
@@ -2884,6 +2895,12 @@ impl<R: RandomSource> LootContext<'_, R> {
         }
     }
     fn int_number(v: &Value, random: &mut R) -> i32 {
+        if let Some(id) = v.as_str() {
+            return horizon_world::loot::number_math::named(id, true, |v| {
+                Self::int_number(v, random)
+            })
+            .unwrap_or(0);
+        }
         let kind = v["type"].as_str().map(full);
         if let Value::Object(o) = v
             && kind.as_deref().is_none_or(|k| k == "minecraft:uniform")
@@ -4715,6 +4732,29 @@ mod tests {
             let count = int_provider_with(&sum, &mut LegacyRandom::new(7), |_| holds);
             assert_eq!(count, Some(expected), "{holds}");
         }
+    }
+
+    #[test]
+    fn named_number_providers_follow_their_registry_and_stop_at_cycles() {
+        use horizon_world::loot::LootLevel;
+        let place = LootPlace {
+            level: Some(LootLevel {
+                int_providers: HashMap::from([
+                    ("p:n".to_owned(), json!({"type":"from_float","input":"p:n"})),
+                    ("p:loop".to_owned(), json!("p:loop")),
+                ])
+                .into(),
+                float_providers: HashMap::from([("p:n".to_owned(), json!(3.75))]).into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut random = LegacyRandom::new(1);
+        with_native_loot_place(place, || {
+            assert_eq!(int_provider(&json!("p:n"), &mut random), 3);
+            assert_eq!(int_provider(&json!("p:loop"), &mut random), 0);
+        });
+        assert_eq!(int_provider(&json!("p:n"), &mut random), 0);
     }
 
     /// `Instrument.DIRECT_CODEC` reads `durability_damage` as a non-negative

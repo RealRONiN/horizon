@@ -37,12 +37,13 @@ pub(super) fn references<'a>(
     registry: Registry,
     visitor: &'a mut Fields,
     warnings: &mut Vec<(String, String)>,
-) -> Result<std::vec::Drain<'a, Reference>, Vec<String>> {
+) -> Result<(std::vec::Drain<'a, Reference>, Option<String>), Vec<String>> {
     visitor.follow = true;
+    visitor.origin = None;
     visitor.value(value, registry, "");
     warnings.append(&mut visitor.warnings);
     if visitor.errors.is_empty() {
-        Ok(visitor.references.drain(..))
+        Ok((visitor.references.drain(..), visitor.origin.take()))
     } else {
         visitor.references.clear();
         Err(std::mem::take(&mut visitor.errors))
@@ -59,6 +60,8 @@ pub(super) struct Fields {
     /// What vanilla refuses and Horizon only warns of, as `(path, problem)`.
     warnings: Vec<(String, String)>,
     follow: bool,
+    /// The first provider here whose validation requires an ORIGIN.
+    origin: Option<String>,
 }
 
 impl Fields {
@@ -483,6 +486,19 @@ impl Fields {
             }
         }
         match value_kind(value) {
+            // `EnvironmentAttributeProvider.getRequiredParams`. A bind-only
+            // field such as random_chance.chance never calls validate.
+            "environment_attribute" if self.follow && self.origin.is_none() => {
+                if value["attribute"]
+                    .as_str()
+                    .and_then(|id| {
+                        horizon_world::loot::number_math::number_attribute(id, false).ok()
+                    })
+                    .is_some_and(|a| a.positional())
+                {
+                    self.origin = Some(path.to_owned());
+                }
+            }
             "conditional" => {
                 self.field(value, "condition", Registry::Predicate, path);
                 self.field(value, "on_true", registry, path);

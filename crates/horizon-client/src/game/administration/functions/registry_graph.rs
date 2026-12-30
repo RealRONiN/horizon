@@ -784,6 +784,7 @@ impl Graph {
     fn validate(&mut self) -> Result<BoundTags, Error> {
         let tags = BoundTags(self.resolve_tags());
         let mut graph = BTreeMap::<Key, Vec<Edge>>::new();
+        let mut origins = BTreeMap::new();
         let mut missing = BTreeMap::<(Registry, bool), BTreeSet<String>>::new();
         let mut errors: Vec<_> = self.errors.values().cloned().collect();
         let mut faulty = self.errors.clone();
@@ -819,7 +820,7 @@ impl Graph {
                     key.registry.directory(),
                 ));
             }
-            let references = match references {
+            let (references, origin) = match references {
                 Ok(references) => references,
                 Err(problems) => {
                     faulty.insert(key.clone(), problems.join("; "));
@@ -871,6 +872,9 @@ impl Graph {
                 });
             }
             graph.insert(key.clone(), edges);
+            if let Some(path) = origin {
+                origins.insert(key.clone(), path);
+            }
         }
         for ((registry, tag), ids) in missing {
             errors.push(format!(
@@ -900,6 +904,25 @@ impl Graph {
                     })
                     .collect(),
             );
+        }
+        if !origins.is_empty() {
+            for (root, table) in &self.values {
+                // `LootDataType.TABLE`: the root table sets the context for
+                // all holders it validates. These are the sets without ORIGIN.
+                if root.registry == Registry::Table
+                    && matches!(
+                        table["type"].as_str().map(fields::kind),
+                        Some("empty" | "barter" | "entity_interact" | "enchanted_item")
+                    )
+                    && let Some(path) = required_origin(&graph, &origins, root)
+                {
+                    let problem = "Parameters [<parameter minecraft:origin>] are not provided in this context";
+                    faulty.insert(root.clone(), problem.to_owned());
+                    errors.push(format!(
+                        "Found loot table element validation problem in {path}: {problem}"
+                    ));
+                }
+            }
         }
         let mut acyclic = BTreeSet::new();
         for root in self
@@ -946,6 +969,32 @@ impl Graph {
             })
         }
     }
+}
+
+/// `LootContextUser.validateContextUsage` through the holders that
+/// `Validatable.validateHolder` follows, including named number providers.
+fn required_origin(
+    graph: &BTreeMap<Key, Vec<Edge>>,
+    origins: &BTreeMap<Key, String>,
+    root: &Key,
+) -> Option<String> {
+    let mut pending = vec![(root, root.path())];
+    let mut seen = BTreeSet::new();
+    while let Some((key, path)) = pending.pop() {
+        if !seen.insert(key) {
+            continue;
+        }
+        if let Some(at) = origins.get(key) {
+            return Some(format!("{path}{at}"));
+        }
+        for edge in graph[key].iter().filter(|edge| edge.follow) {
+            pending.push((
+                &edge.target,
+                format!("{path}{}->{}", edge.path, edge.target.path()),
+            ));
+        }
+    }
+    None
 }
 
 fn walk(
