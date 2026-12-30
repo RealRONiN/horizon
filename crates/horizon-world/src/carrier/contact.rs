@@ -44,9 +44,8 @@ pub const MAX_ROTATION_RADIANS: f64 = 5.0 * std::f64::consts::PI / 180.0;
 const ADVANCEMENT_SHARE: f64 = 0.5;
 /// Remaining step fraction below which a rotation interval counts as swept.
 const FRACTION_RESOLUTION: f64 = 1.0e-9;
-/// Closing-rate threshold for touching rotation contacts: a rate this small
-/// cannot spend more than a billionth of the epsilon band per unit step
-/// fraction, far inside the zero-penetration tolerance.
+/// A constant closing rate this small spends at most a billionth of a
+/// block over a full turn, well inside the contact tolerance.
 const RATE_EPSILON: f64 = 1.0e-9;
 /// The world coordinate axes, the face axes of axis-aligned obstacle boxes.
 const WORLD_AXES: [Vec3; 3] = [
@@ -538,12 +537,13 @@ enum PairState {
     Excluded { plane_holds: bool },
 }
 
-/// Can every carrier corner stay behind the current support plane along
-/// `normal` throughout this turn?
+/// Does every corner stay behind the support plane along `normal`,
+/// within the remaining contact tolerance, throughout this turn?
 fn holds_for_turn(
     corners: &[Vec3; 8],
     normal: Vec3,
     support: f64,
+    allowance: f64,
     unit_axis: Vec3,
     angle_rad: f64,
     pivot: Vec3,
@@ -557,7 +557,7 @@ fn holds_for_turn(
     let chord = tangent.add_vector(tangent.cross(unit_axis).scale((angle_rad * 0.5).tan()));
     corners.iter().all(|corner| {
         let r = corner.subtract(pivot);
-        let gap = support - corner.dot(normal);
+        let gap = support - corner.dot(normal) + allowance;
         r.dot(tangent) <= gap && r.dot(chord) <= gap
     })
 }
@@ -629,10 +629,15 @@ fn rotation_pair_state(
                     .dot(normal)
             })
             .fold(f64::NEG_INFINITY, f64::max);
-        if rate > RATE_EPSILON {
+        // Allow the same negligible motion in both tests. Keep half
+        // the remaining contact band in reserve for rounding.
+        let allowance = RATE_EPSILON.min(0.5 * (COLLISION_EPSILON + gap));
+        if rate > allowance {
             closing = true;
         } else if !separating_plane
-            && holds_for_turn(&corners, normal, support, unit_axis, angle_rad, pivot)
+            && holds_for_turn(
+                &corners, normal, support, allowance, unit_axis, angle_rad, pivot,
+            )
         {
             separating_plane = true;
         }
@@ -648,7 +653,11 @@ fn rotation_pair_state(
                 || center_offset.dot(unit_axis).abs()
                     >= projected_half(carrier.half, &carrier.axes, unit_axis)
                         + projected_half(obstacle_half, &WORLD_AXES, unit_axis));
-        if closing && !plane_holds {
+        // At the limit, even an initially stationary edge may curve
+        // through the floor before the next sample. Require a proof
+        // that the plane holds when less than a rate tolerance remains.
+        let at_limit = aligned_touch && COLLISION_EPSILON + separation < RATE_EPSILON;
+        if (closing || at_limit) && !plane_holds {
             PairState::Blocked { overlap: false }
         } else {
             PairState::Excluded { plane_holds }
@@ -1040,9 +1049,8 @@ impl CarrierGeometry {
                 }
             }
             if !contacts.is_empty() {
-                // A closing touch stops here (zero penetration); an overlap,
-                // which only a start pose that already penetrated can
-                // produce, rolls back to the last proven-safe configuration.
+                // A closing touch stops here. An overlap rolls back to
+                // the last configuration that passed the contact tests.
                 let fraction = if overlap_block { last_clear } else { advanced };
                 contacts.sort_by_key(contact_order);
                 return Ok(StepContact { fraction, contacts });
@@ -1061,8 +1069,8 @@ impl CarrierGeometry {
                     contacts: Vec::new(),
                 });
             }
-            advanced += step;
             last_clear = advanced;
+            advanced += step;
             current = placement.rotated(axis, angle_rad * advanced)?;
         }
     }
