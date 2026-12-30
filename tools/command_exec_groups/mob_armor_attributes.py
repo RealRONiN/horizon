@@ -65,7 +65,6 @@ def cases(cmd, setup):
             cmd(f'/kill {changed_op}', expect_result=1)]
 
     ops += _bounds(cmd)
-    ops += _species(cmd)
     ops += _absorption(cmd)
 
     # A grounded cow with no walking speed starts with a known horizontal
@@ -81,6 +80,7 @@ def cases(cmd, setup):
             cmd(f'/data get entity {walker} Motion[0] 1000000', expect_result=100000),
             cmd('/tick step 1', expect_result=1), {'op': 'tick', 'n': 1},
             cmd(f'/data get entity {walker} Motion[0] 1000000', expect_result=36400),
+            *_species(cmd),
             cmd(f'/kill {cow}', expect_result=1), cmd(f'/kill {walker}', expect_result=1),
             *setup('/setblock 14330 199 14330 air', '/forceload remove 14320 14320', '/tick unfreeze')]
     return ops
@@ -116,6 +116,17 @@ def _species(cmd):
     magma = '00004141-0000-0000-0000-000000000005'
     sulfur = '00004141-0000-0000-0000-000000000006'
     return [
+        # MagmaCube.setSize runs before the incoming attributes.
+        cmd('/summon magma_cube 14325.5 200 14328.5 {UUID:[I;16705,0,0,5],NoAI:1b,NoGravity:1b,'
+            'Size:2,attributes:[{id:"minecraft:armor",base:5d}]}', expect_result=1),
+        cmd(f'/attribute {magma} armor base get', expect_result=5),
+        # Shrink before cleanup. A retained armor entry overrides the
+        # size base until a merge loads the size without any attributes.
+        cmd(f'/data merge entity {magma} {{Size:0}}', expect_result=1),
+        cmd(f'/attribute {magma} armor base get', expect_result=5),
+        cmd(f'/data merge entity {magma} {{Size:0,attributes:[]}}', expect_result=1),
+        cmd(f'/attribute {magma} armor base get', expect_result=3),
+        cmd(f'/kill {magma}', expect_result=1),
         # A killer rabbit sets its armor after loading attributes.
         cmd('/summon rabbit 14325.5 200 14323.5 {UUID:[I;16705,0,0,4],NoAI:1b,NoGravity:1b,'
             'RabbitType:99,attributes:[{id:"minecraft:armor",base:3d,modifiers:['
@@ -124,16 +135,9 @@ def _species(cmd):
         cmd(f'/attribute {rabbit} armor get', expect_result=10),
         cmd(f'/data get entity {rabbit} attributes[{{id:"minecraft:armor"}}].modifiers', expect_result=1),
         cmd(f'/kill {rabbit}', expect_result=1),
-        # MagmaCube.setSize runs before the incoming attributes.
-        cmd('/summon magma_cube 14325.5 200 14328.5 {UUID:[I;16705,0,0,5],NoAI:1b,NoGravity:1b,'
-            'Size:2,attributes:[{id:"minecraft:armor",base:5d}]}', expect_result=1),
-        cmd(f'/attribute {magma} armor base get', expect_result=5),
-        cmd(f'/data merge entity {magma} {{Size:0,attributes:[]}}', expect_result=1),
-        cmd(f'/attribute {magma} armor base get', expect_result=3),
-        cmd(f'/kill {magma}', expect_result=1),
         # The sulfur cube shares its body map with the command attributes.
         cmd('/summon sulfur_cube 14325.5 200 14328.5 {UUID:[I;16705,0,0,6],NoAI:1b,NoGravity:1b,'
-            'attributes:[{id:"minecraft:armor",base:2d},'
+            'Size:0,attributes:[{id:"minecraft:armor",base:2d},'
             '{id:"minecraft:knockback_resistance",base:0.25d}]}', expect_result=1),
         cmd(f'/data merge entity {sulfur} ' + '{attributes:[{id:"minecraft:armor",base:2d},'
             '{id:"minecraft:knockback_resistance",base:0.75d}]}', expect_result=1),
