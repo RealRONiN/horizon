@@ -135,6 +135,7 @@ impl Launcher {
             ),
         };
         let launcher_action = match &self.self_update {
+            SelfUpdate::Ready(_) if self.picker.builds.busy() => None,
             SelfUpdate::Ready(_) => Some(
                 button("update-settings", "Update now", Kind::Secondary, &t)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {

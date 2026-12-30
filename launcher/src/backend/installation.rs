@@ -244,6 +244,75 @@ fn unpack_game(
     Ok(top)
 }
 
+/// Written before the move, so a killed picker can leave no anonymous folder.
+pub(crate) const PICKER_PENDING: &str = ".picker-pending";
+
+fn pending_owner(dir: &Path, tag: &str) -> std::io::Result<String> {
+    use cap_fs_ext::MetadataExt;
+    if !fs::symlink_metadata(dir)?.is_dir() {
+        return Err(std::io::ErrorKind::NotADirectory.into());
+    }
+    let meta =
+        cap_std::fs::Dir::open_ambient_dir(dir, cap_std::ambient_authority())?.dir_metadata()?;
+    Ok(format!("{tag}\n{}:{}", meta.dev(), meta.ino()))
+}
+
+// Even a dangling link occupies the name. An unreadable marker is not permission to replace.
+fn absent(path: &Path) -> bool {
+    matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
+fn interrupted_picker(dir: &Path, tag: &str) -> bool {
+    if !absent(&dir.join(COMPLETE)) {
+        return false;
+    }
+    let marker = dir.join(PICKER_PENDING);
+    let Ok(owner) = pending_owner(dir, tag) else {
+        return false;
+    };
+    if !fs::symlink_metadata(&marker).is_ok_and(|m| m.is_file() && m.len() == owner.len() as u64) {
+        return false;
+    }
+    let Ok(mut file) = fs::File::open(marker) else {
+        return false;
+    };
+    let mut found = String::new();
+    file.try_lock().is_ok() && file.read_to_string(&mut found).is_ok() && found == owner
+}
+
+/// Under the exclusive version lock, move only a previous picker download of this
+/// tag aside whole. Neither an incomplete install from elsewhere nor a copy of a
+/// pending folder belongs to us.
+fn move_pending(
+    staging: &Staging,
+    top: &Path,
+    dir: &Path,
+    tag: &str,
+) -> Result<same_file::Handle, String> {
+    if !absent(&top.join(COMPLETE)) {
+        return Err(
+            crate::i18n::tr("The download already contains an installation marker.").into(),
+        );
+    }
+    let identity = same_file::Handle::from_path(top).map_err(|e| e.to_string())?;
+    let owner = pending_owner(top, tag).map_err(|e| e.to_string())?;
+    fs::File::create_new(top.join(PICKER_PENDING))
+        .and_then(|mut marker| marker.write_all(owner.as_bytes()))
+        .map_err(|e| e.to_string())?;
+    if !absent(dir) {
+        if !interrupted_picker(dir, tag) {
+            return Err(trf(
+                "There are already files in {path}. Check Versions before installing again.",
+                &[("path", &dir.display().to_string())],
+            ));
+        }
+        fs::rename(dir, staging.path().join("interrupted"))
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    fs::rename(top, dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(identity)
+}
+
 /// A picker download is not an install yet. In particular a channel follower must
 /// not start playing it if the player cancels, preparation fails or a mod won't
 /// compile. Use the final path (preparations and native records refer to it),
@@ -288,19 +357,7 @@ impl Pending {
         stop()?;
         let dir = version_dir(tag);
         let exclusive = version_lock(tag, true)?;
-        if dir.try_exists().map_err(|e| e.to_string())? {
-            return Err(trf(
-                "There are already files in {path}. Check Versions before installing again.",
-                &[("path", &dir.display().to_string())],
-            ));
-        }
-        if top.join(COMPLETE).try_exists().map_err(|e| e.to_string())? {
-            return Err(
-                crate::i18n::tr("The download already contains an installation marker.").into(),
-            );
-        }
-        let identity = same_file::Handle::from_path(&top).map_err(|e| e.to_string())?;
-        fs::rename(&top, &dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let identity = move_pending(&staging, &top, &dir, tag)?;
         let mut pending = Self {
             dir,
             archive: pinned,
@@ -310,9 +367,14 @@ impl Pending {
             _publication: publication,
             committed: false,
         };
-        // A native build may also take the shared lock while it copies the base.
+        // A native build also takes the shared lock to copy the base. Keep the
+        // marker locked during the handoff so a second picker sees a live owner.
+        let handoff =
+            fs::File::open(pending.dir.join(PICKER_PENDING)).map_err(|e| e.to_string())?;
+        handoff.lock().map_err(|e| e.to_string())?;
         drop(pending.version.take());
         pending.version = Some(version_lock(tag, false)?);
+        drop(handoff);
         if !pending.owns_dir() {
             return Err(version_gone(tag));
         }
@@ -323,7 +385,8 @@ impl Pending {
     }
 
     fn owns_dir(&self) -> bool {
-        same_file::Handle::from_path(&self.dir).is_ok_and(|handle| handle == self.identity)
+        !self.dir.is_symlink()
+            && same_file::Handle::from_path(&self.dir).is_ok_and(|handle| handle == self.identity)
     }
 
     pub(crate) fn publish(
@@ -386,9 +449,17 @@ impl Pending {
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        if !self.committed && self.owns_dir() {
+        if !self.owns_dir() {
+            return;
+        }
+        if self.committed {
+            let _ = fs::remove_file(self.dir.join(PICKER_PENDING));
+        } else if absent(&self.dir.join(COMPLETE)) {
             // The private staging folder owns only this download, never a pre-existing install.
             let _ = fs::rename(&self.dir, self.staging.path().join("cancelled"));
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

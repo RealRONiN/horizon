@@ -30,6 +30,7 @@ impl Drop for Probe {
 struct Running {
     id: String,
     tag: String,
+    download: bool,
     stop: Arc<Stop>,
     events: Receiver<Event>,
     status: String,
@@ -151,7 +152,6 @@ impl Launcher {
             || self.installing.is_some()
             || self.native_step.is_some()
             || self.native_tools_install.is_some()
-            || self.starting_client.is_some()
             || self.pending_build_import.is_some()
             || self.importing_build
             || !self.install_queue.is_empty()
@@ -169,6 +169,11 @@ impl Launcher {
         else {
             return;
         };
+        if self.held_waits_for_game(id) {
+            self.picker.builds.error =
+                Some(tr("A game is running or starting. Update once it is closed.").into());
+            return;
+        }
         let request = Request {
             instance,
             current: self.selected().cloned(),
@@ -183,6 +188,7 @@ impl Launcher {
             running: Some(Running {
                 id: id.into(),
                 tag: request.choice.tag.clone(),
+                download: !request.choice.installed,
                 stop: stop.clone(),
                 events,
                 status: tr("Checking enabled mods…").into(),
@@ -237,13 +243,27 @@ impl Launcher {
                 }
             }
         };
-        if !job.stopping && selected.as_ref() == Some(&job.id) {
+        let current = !job.stopping && selected.as_ref() == Some(&job.id);
+        let finished = current && result.is_ok();
+        if current {
             self.picker.builds.error = result.err();
         }
+        let target = job.tag.clone();
+        let download = job.download;
         self.picker.builds.running = None;
         backend::forget_prepared();
         self.refresh_installed();
         self.reload_instances();
+        if let Some(id) = selected.filter(|id| {
+            finished
+                && self.selected_instance().is_some_and(|i| i.id == *id)
+                && self.held_builds().is_some_and(|(_, to)| to == target)
+        }) {
+            self.ask_held(id);
+        } else if download && self.installed.contains(&target) {
+            // Publishing a new build can hold other modded instances too.
+            self.check_held();
+        }
         self.start_next_install();
         true
     }

@@ -346,6 +346,7 @@ impl Launcher {
                     ),
                 )
             }
+            SelfUpdate::Ready(_) if self.picker.builds.busy() => {}
             SelfUpdate::Ready(version) => {
                 foot = foot.child(
                     update(tr("A new version is available").to_string())

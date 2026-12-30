@@ -769,6 +769,10 @@ impl Launcher {
     /// Update: the window closes, the installer puts the new launcher in place and starts it.
     /// When another launcher already put it there, this one only restarts.
     pub(crate) fn apply_launcher_update(&mut self, cx: &mut App) {
+        // A button drawn before preparation started may still deliver its click.
+        if self.picker.builds.busy() {
+            return;
+        }
         self.hand_over_launcher_update(false, cx)
     }
 

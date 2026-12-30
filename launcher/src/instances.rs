@@ -1653,6 +1653,11 @@ pub fn finish_manual_install(target: &ManualInstallTarget, tag: &str) -> Result<
     use_version_in(Some(&target.id), Some(target), tag).map(|_| ())
 }
 
+/// Choosing Latest keeps the instance on Horizon’s update track.
+fn version_pin(tag: &str, installed: &[String], selected: Option<&str>) -> Option<String> {
+    (nightly::latest_for(installed, selected).as_deref() != Some(tag)).then(|| tag.to_owned())
+}
+
 fn use_version_in(
     id: Option<&str>,
     target: Option<&ManualInstallTarget>,
@@ -1696,8 +1701,7 @@ fn use_version_in(
     if target.is_some() && instance.follows_horizon() && instance.held.on.as_deref() == Some(tag) {
         return Ok(true);
     }
-    let latest = nightly::latest_for(&installed, settings.selected.as_deref());
-    let pin = (latest.as_deref() != Some(tag)).then(|| tag.to_owned());
+    let pin = version_pin(tag, &installed, settings.selected.as_deref());
     // A finished download leaves the question of the mods open; picking the build answers it.
     let picked = target.is_none() && instance.held.on.is_some();
     if instance.version != pin || picked {

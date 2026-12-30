@@ -603,7 +603,8 @@ fn picker_download_stays_private_until_both_the_file_and_pin_can_be_published() 
         let pin = picker::Pin {
             store: Store::load(&data).unwrap(),
             id: DEFAULT,
-            version: tag,
+            // Exercise a durable pin, including its rollback after publication.
+            change: picker::Change::Select(Some(tag.into())),
             stop,
         };
         pending.publish_in(tag, &listed, |p| {
@@ -668,6 +669,7 @@ fn picker_download_stays_private_until_both_the_file_and_pin_can_be_published() 
     }
     drop(pending);
     assert!(backend::is_installed(tag));
+    assert!(!dir.join(backend::installation::PICKER_PENDING).exists());
     assert_eq!(selected().version.as_deref(), Some(tag));
     for id in ["guarded", "unpacked"] {
         assert_eq!(find(id).unwrap().resolve_version(None).unwrap(), old);
@@ -844,14 +846,50 @@ fn picker_commits_only_the_prepared_choice_for_the_unchanged_instance() {
     let global = backend::data_dir().join("settings.json");
     let original = fs::read(&global).unwrap();
     assert_eq!(picker_run(choose(), None, |_| ()).unwrap(), NOV_22);
-    assert_eq!(
-        selected().version.as_deref(),
-        Some(NOV_22),
-        "Latest is pinned too"
-    );
+    assert_eq!(selected().version, None, "Latest follows Horizon");
+    assert_eq!(selected().resolve_version(None).unwrap(), NOV_22);
     assert_eq!(find(DEFAULT).unwrap().version, None);
     assert_eq!(fs::read(global).unwrap(), original);
     assert_eq!(fs::read_to_string(&switches).unwrap(), "mod.off:false\n");
+}
+
+#[test]
+fn picker_keeps_a_missing_hold_until_recovery_or_reinstallation() {
+    const KEY: &str = "HORIZON_TEST_PICKER_HELD";
+    if std::env::var_os(KEY).is_none() {
+        let root = tempfile::tempdir().unwrap();
+        run_in_home(
+            root.path(),
+            "instances::tests::picker_keeps_a_missing_hold_until_recovery_or_reinstallation",
+            KEY,
+            "1",
+        );
+        return;
+    }
+    let on = "nightly-2026-11-22-aaaaaaa";
+    picker_build(NOV_21);
+    picker_build(NOV_22);
+    let data = backend::data_dir();
+    let mut store = Store::load(&data).unwrap();
+    store.instances.entry(DEFAULT.into()).or_default().held.on = Some(on.into());
+    store.save(&data).unwrap();
+    let before = fs::read(data.join(FILE)).unwrap();
+    // No publication times distinguish the two builds of November 22.
+    // A different, older target must not inherit the question's consent.
+    assert!(picker_run(picker_choice(NOV_21), None, |_| ()).is_err());
+    assert_eq!(fs::read(data.join(FILE)).unwrap(), before);
+    picker_run(picker_choice(NOV_22), None, |_| ()).unwrap();
+    assert_eq!(
+        selected().held_back(&backend::installed(), None),
+        Some((on.into(), NOV_22.into()))
+    );
+    assert_eq!(fs::read(data.join(FILE)).unwrap(), before);
+    picker_build(on);
+    picker_run(picker_choice(on), None, |_| ()).unwrap();
+    let restored = selected();
+    assert_eq!(restored.resolve_version(None).unwrap(), on);
+    assert!(restored.follows_horizon());
+    assert_eq!(restored.held.on.as_deref(), Some(on));
 }
 
 fn picker_mod(home: &Path, id: &str, native: bool, extra: &str, source: &str) -> PathBuf {
@@ -956,11 +994,18 @@ fn picker_offer_requires_the_actual_enabled_artifacts_and_every_dependency() {
     picker_build(NOV_21);
     let record = |tag: &str, digest: &str| {
         picker_build(tag);
+        let dir = backend::version_dir(tag);
+        put(&dir.join("tools.so"), "abc");
         put(
-            &backend::version_dir(tag).join("native-mods.json"),
+            &dir.join("native-mods.json"),
             &serde_json::json!({
                 "base": NOV_21, "target":"client", "horizon":"a".repeat(40), "left_out":[],
-                "mods":[{"id":"tools","version":"1.0.0","sha256":digest}]
+                "mods":[{"id":"tools","version":"1.0.0","sha256":digest}],
+                "libraries":[{
+                    "file":"tools.so", "mod":"tools", "kind":"mod",
+                    "identity":format!("{} tools 1.0.0 {}", "a".repeat(40), crate::rust_toolchain::VERSION),
+                    "sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+                }]
             })
             .to_string(),
         );
@@ -993,6 +1038,17 @@ fn picker_offer_requires_the_actual_enabled_artifacts_and_every_dependency() {
     assert!(suggest().is_none());
     let digest = crate::native_status::digest_of_archive(&source).unwrap();
     record(names[1], &digest);
+    let offer = suggest().unwrap();
+    let library = backend::version_dir(names[1]).join("tools.so");
+    assert!(picker_run(offer.choice.clone(), Some(offer), |_| {
+        fs::remove_file(&library).unwrap();
+    })
+    .is_err());
+    assert_eq!(selected().version.as_deref(), Some(names[0]));
+    assert!(suggest().is_none(), "the library is missing");
+    put(&library, "xyz");
+    assert!(suggest().is_none(), "the library has different bytes");
+    put(&library, "abc");
     let offer = suggest().unwrap();
     assert_eq!(
         picker_run(offer.choice.clone(), Some(offer), |_| ()).unwrap(),

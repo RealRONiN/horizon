@@ -888,6 +888,7 @@ impl Launcher {
                 )
                 .child(div().mt(px(10.)).child(ui::bar(*f, soft))),
             ),
+            SelfUpdate::Ready(_) if self.picker.builds.busy() => None,
             SelfUpdate::Ready(version) => Some(
                 card(tr("A new version is available").to_string(), None)
                     .child(

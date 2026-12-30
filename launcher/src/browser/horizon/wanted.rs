@@ -75,6 +75,19 @@ impl Stamp {
     }
 }
 
+/// Check the library files and hashes required at startup without loading
+/// native code in the launcher. The game also refuses symbolic links.
+fn library_matches(dir: &Path, library: &serde_json::Value) -> bool {
+    let Some(file) = library["file"].as_str().and_then(browser::safe_name) else {
+        return false;
+    };
+    let path = dir.join(file);
+    library["mod"].is_string()
+        && library["identity"].is_string()
+        && path.symlink_metadata().is_ok_and(|meta| meta.is_file())
+        && index::sha256_file(&path).is_ok_and(|sha| library["sha256"] == sha)
+}
+
 impl Wanted {
     /// A short, locked snapshot. Never fetch the registry or an SDK holding this lock.
     fn read(home: &Path) -> Result<Self, String> {
@@ -252,13 +265,19 @@ impl Wanted {
     /// from this base and exactly the requested inputs, including their bytes.
     pub(crate) fn built(&self, version: &str, base: &str) -> Result<bool, String> {
         let about = native_mods::checked_about(version)?.ok_or_else(unknown)?;
+        let record = native_status::record(version).ok_or_else(unknown)?;
+        let libraries = record["libraries"].as_array().ok_or_else(unknown)?;
+        let dir = backend::version_dir(version);
         Ok(about.base == base
             && about.target == native_mods::Target::Client
             && about.left_out.is_empty()
             && self.native()
             && self
                 .files
-                .matches_record(&native_status::built(version).ok_or_else(unknown)?))
+                .matches_record(&native_status::parse_built(&record))
+            && libraries
+                .iter()
+                .all(|library| library_matches(&dir, library)))
     }
 
     pub(crate) fn fits(

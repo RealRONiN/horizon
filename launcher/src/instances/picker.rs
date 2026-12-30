@@ -359,10 +359,20 @@ impl Request {
                 return Err(changed());
             }
         }
+        let with_download = pending
+            .as_ref()
+            .map(|_| backend::installed_with(installed.clone(), tag).0);
+        let change = Change::for_choice(
+            selected,
+            tag,
+            &actual,
+            with_download.as_deref().unwrap_or(&installed),
+            settings.selected.as_deref(),
+        )?;
         let pin = Pin {
             store,
             id: &selected.id,
-            version: &actual,
+            change,
             stop,
         };
         match &mut pending {
@@ -375,12 +385,47 @@ impl Request {
     }
 }
 
+pub(super) enum Change {
+    KeepHold,
+    Select(Option<String>),
+}
+
+impl Change {
+    fn for_choice(
+        instance: &Instance,
+        requested: &str,
+        actual: &str,
+        installed: &[String],
+        selected: Option<&str>,
+    ) -> Result<Self, String> {
+        if instance.follows_horizon() {
+            if let Some(on) = instance.held.on.as_deref() {
+                // Restoring the held build keeps the hold. Moving to Latest
+                // goes through the normal question and any required backups.
+                if requested == on
+                    || instance
+                        .held_back(installed, selected)
+                        .is_some_and(|(_, to)| to == requested)
+                {
+                    return Ok(Self::KeepHold);
+                }
+                // An older or ambiguous alternative cannot inherit consent
+                // for the different target offered by the recovery dialog.
+                crate::held_update::check_order(on, requested)?;
+            }
+        }
+        Ok(Self::Select(super::version_pin(
+            actual, installed, selected,
+        )))
+    }
+}
+
 /// A change made under `lock_store`, after all files and the instance have
 /// been checked. The store is replaced atomically at each durability boundary.
 pub(super) struct Pin<'a> {
     pub(super) store: Store,
     pub(super) id: &'a str,
-    pub(super) version: &'a str,
+    pub(super) change: Change,
     pub(super) stop: &'a Stop,
 }
 
@@ -420,13 +465,15 @@ impl Pin<'_> {
             if let Some(download) = pending.as_mut() {
                 download.mark()?;
             }
-            // Even today's Latest is a pin, never a request to follow a channel.
+            let Change::Select(version) = self.change else {
+                return Ok(());
+            };
             let existed = self.store.instances.contains_key(self.id);
             let meta = self.store.instances.entry(self.id.to_owned()).or_default();
             let old = (
                 existed,
-                meta.version.replace(self.version.to_owned()),
-                std::mem::take(&mut meta.held),
+                std::mem::replace(&mut meta.version, version),
+                meta.held.on.take(),
             );
             step("picker pin")?;
             self.store.persist(&data)?;
@@ -441,7 +488,7 @@ impl Pin<'_> {
                 if existed {
                     let meta = self.store.instances.get_mut(self.id).unwrap();
                     meta.version = version;
-                    meta.held = held;
+                    meta.held.on = held;
                 } else {
                     self.store.instances.remove(self.id);
                 }

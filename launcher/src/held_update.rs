@@ -151,7 +151,7 @@ fn settle_with(check: impl Fn(&Path, &str) -> Result<Mods, String>) -> Vec<Waiti
 
 /// A missing build and an uncertain order need the player's backup-and-switch
 /// choice, even if all the mods would pass the normal check.
-fn check_order(on: &str, to: &str) -> Result<(), String> {
+pub(crate) fn check_order(on: &str, to: &str) -> Result<(), String> {
     if !instances::held_order(on, to).is_gt() && !backend::is_installed(on) {
         return Err(tr("This build may be older than the one you were playing.").into());
     }
