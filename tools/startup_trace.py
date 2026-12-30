@@ -15,8 +15,9 @@ drawn, first frame in a world, the view filled).
 
 For a title-screen hitch, inspect the handoff.* steps around renderer.world
 and title.shown. A queued world may build the renderer earlier. After handoff,
-compare the end of handoff.first_redraw with the start of handoff.second_redraw.
-handoff.idle and handoff.resize show time spent in those callbacks between draws.
+compare the end of window.first_redraw with the start of window.second_redraw.
+window.idle and window.resize show time spent in those callbacks. Offscreen,
+idle drives redraws itself, so their durations overlap.
 A gap alone cannot identify which part of the OS or game occupied that time.
 
 Every run gets fresh scratch folders (HORIZON_HOME, launcher and XDG dirs, the

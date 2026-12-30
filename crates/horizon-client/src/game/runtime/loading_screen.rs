@@ -848,30 +848,15 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        // Measure resizes on both sides of the handoff. A delay between
-        // redraws may be outside these callbacks and the idle handler.
-        let _step = if startup::on() {
-            match self {
-                App::Loading(_) if matches!(event, WindowEvent::Resized(_)) => {
-                    startup::quiet_step("loading.resize")
-                }
-                App::Ready(game) => match (game.game().frames, &event) {
-                    (0, WindowEvent::RedrawRequested) => {
-                        startup::quiet_step("handoff.first_redraw")
-                    }
-                    (1, WindowEvent::RedrawRequested) => {
-                        startup::quiet_step("handoff.second_redraw")
-                    }
-                    (0 | 1, WindowEvent::Resized(_)) => startup::quiet_step("handoff.resize"),
-                    _ => None,
-                },
-                _ => None,
-            }
-        } else {
-            None
-        };
         match self {
-            App::Loading(loading) => loading.window_event(event_loop, id, event),
+            App::Loading(loading) => {
+                let _resize = if matches!(event, WindowEvent::Resized(_)) {
+                    startup::quiet_step("loading.resize")
+                } else {
+                    None
+                };
+                loading.window_event(event_loop, id, event);
+            }
             App::Ready(game) => game.window_event(event_loop, id, event),
         }
     }
@@ -889,11 +874,6 @@ impl ApplicationHandler for App {
         }
         let step = match self {
             App::Ready(game) => {
-                let _idle = if startup::on() && game.game().frames < 2 {
-                    startup::quiet_step("handoff.idle")
-                } else {
-                    None
-                };
                 game.about_to_wait(event_loop);
                 return;
             }
