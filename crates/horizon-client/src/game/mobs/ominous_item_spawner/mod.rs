@@ -234,12 +234,13 @@ impl Game<'_> {
                 _ => None,
             });
             if let Some(sound) = shot.and_then(|config| config.sound.as_ref()) {
-                self.audio.play_on(
+                self.audio.play_on_with_range(
                     horizon_client::sound_engine::NEUTRAL,
                     &sound.id,
                     Some(p),
                     sound.volume.sample(&mut s.random),
                     sound.pitch.sample(&mut s.random),
+                    sound.fixed_range,
                 );
             }
             let (power, uncertainty) =

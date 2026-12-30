@@ -88,6 +88,11 @@ impl Game<'_> {
     ) -> Result<Option<ItemStack>> {
         use Behavior::*;
         for method in methods {
+            // A native hook can empty the stack and still pass (e.g. failed
+            // growth). Exhaust the list with the usual failure effects.
+            if stack.count == 0 {
+                break;
+            }
             let result = match method {
                 BrushArmadillo => self.dispense_brush(pos, facing, stack),
                 ChargeRespawnAnchor => self.dispense_glowstone(pos, facing, stack)?,
@@ -168,7 +173,7 @@ impl Game<'_> {
         // Exhaustion plays these in the opposite order to a stopping failure.
         self.failed_dispense(pos, &stack);
         self.dispenser_event(2000, pos, data_value(facing));
-        Ok(Some(stack))
+        Ok((stack.count > 0).then_some(stack))
     }
 
     fn failed_dispense(&mut self, pos: Pos, stack: &ItemStack) {

@@ -7419,7 +7419,17 @@ impl Game<'_> {
         hit: &Hit,
         context: TransformContext<'_>,
         dispenser: Option<(&str, &mut horizon_core::random::LevelRandom)>,
-    ) -> Option<BlockTransform> {
+    ) -> Option<(
+        BlockStateId,
+        String,
+        Option<String>,
+        u32,
+        String,
+        String,
+        String,
+        bool,
+        bool,
+    )> {
         use horizon_client::block_transform::Around;
         let TransformContext {
             world,
@@ -7534,14 +7544,11 @@ impl Game<'_> {
                 .unwrap_or(false)
             }
         }
-        let id = match dispenser.as_ref() {
-            Some((id, _)) => *id,
-            None => self
-                .items()
-                .get(&stack.item)?
-                .block_transformer
-                .as_deref()?,
-        };
+        let id = self
+            .items()
+            .get(&stack.item)
+            .and_then(|item| item.block_transformer.as_deref());
+        let id = dispenser.as_ref().map(|(id, _)| *id).or(id)?;
         // playerHasBlockingItemUseIntent: a shield in the off hand is raised
         // instead, unless sneaking.
         if blocking {
@@ -7564,8 +7571,9 @@ impl Game<'_> {
             pos,
         };
         let transforms = self.transformers();
-        let vanilla = match dispenser {
-            Some((_, random)) => {
+        let mut random = dispenser.map(|(_, random)| random);
+        let vanilla = match random.as_deref_mut() {
+            Some(random) => {
                 transforms.apply_with_random(self.items(), registry, id, face_name, &around, random)
             }
             None => transforms.apply(self.items(), registry, id, face_name, &around),
@@ -7574,13 +7582,23 @@ impl Game<'_> {
         .or_else(|| {
             // `DataMapHooks.appendDatamapTransformers`: appenders after the
             // transformer's own list, then transformables.
-            self.block_transform_appenders()?
-                .apply(self.items(), registry, id, face_name, &around)
+            let map = self.block_transform_appenders()?;
+            match random.as_deref_mut() {
+                Some(random) => {
+                    map.apply_with_random(self.items(), registry, id, face_name, &around, random)
+                }
+                None => map.apply(self.items(), registry, id, face_name, &around),
+            }
         })
         .or_else(|| {
             // `DataMapHooks.getAllTransformers`: the data map's after vanilla's.
-            self.transformables()?
-                .apply(self.items(), registry, id, face_name, &around)
+            let map = self.transformables()?;
+            match random {
+                Some(random) => {
+                    map.apply_with_random(self.items(), registry, id, face_name, &around, random)
+                }
+                None => map.apply(self.items(), registry, id, face_name, &around),
+            }
         })
         .and_then(|(t, state)| Some((registry.resolve(&state).ok()?, t)));
         let result = |new, t: &horizon_client::block_transform::Transform| {

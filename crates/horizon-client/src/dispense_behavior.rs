@@ -99,6 +99,7 @@ pub struct Projectile {
 pub struct Sound {
     pub id: String,
     pub named: bool,
+    pub fixed_range: Option<f32>,
     pub volume: FloatProvider,
     pub pitch: FloatProvider,
 }
@@ -187,9 +188,16 @@ impl Sound {
             FloatProvider::from_json(&value[key].to_string())
                 .map_err(|why| format!("invalid sound {key}: {why}"))
         };
+        let event = &value["sound"];
         Ok(Self {
-            id: crate::block_transform::sound_id(&value["sound"]).ok_or("invalid sound")?,
-            named: value["sound"].is_string(),
+            id: event
+                .as_str()
+                .or_else(|| event["sound_id"].as_str())
+                .and_then(parse_identifier)
+                .ok_or("invalid sound")?,
+            named: event.is_string(),
+            // SoundEvent.DIRECT_CODEC reads range as a lenient optional float.
+            fixed_range: event["range"].as_f64().map(|v| v as f32),
             volume: provider("volume")?,
             pitch: provider("pitch")?,
         })

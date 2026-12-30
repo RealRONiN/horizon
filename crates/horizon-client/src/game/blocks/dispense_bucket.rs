@@ -1,7 +1,7 @@
 //! A dispenser emptying a filled bucket, or a mod container item whose `empty_contents` Part
 //! empties it.
 use super::Game;
-use super::dispenser::{Dispensed, Pos, offset};
+use super::dispenser::{DispenseResult, Pos, offset};
 use horizon_client::{Result, items::ItemStack};
 use horizon_core::geometry::Direction;
 use horizon_world::{fluid::FluidKind, level::BucketContent};
@@ -25,7 +25,7 @@ impl Game<'_> {
         pos: Pos,
         facing: Direction,
         stack: ItemStack,
-    ) -> Result<Dispensed> {
+    ) -> Result<DispenseResult> {
         let target = offset(pos, facing);
         let slots = |game: &Self| {
             let entity = game.world.block_entities.get(&pos);
@@ -46,15 +46,15 @@ impl Game<'_> {
             false => Ok(None),
         };
         let emptied = match answer {
-            Err(()) => return Ok(Dispensed::Stop(stack)),
+            Err(()) => return Ok(DispenseResult::Stop(stack)),
             Ok(Some(emptied)) => emptied,
             Ok(None) => self.empty_bucket_contents(target, &stack)?,
         };
         if !emptied {
-            return Ok(Dispensed::Pass(stack));
+            return Ok(DispenseResult::Pass(stack));
         }
         let bucket = ItemStack::new("minecraft:bucket", 1);
-        Ok(Dispensed::Success(
+        Ok(DispenseResult::Success(
             self.consume_with_remainder(pos, facing, stack, bucket),
         ))
     }

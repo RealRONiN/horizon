@@ -273,7 +273,7 @@ fn a_spawner_fires_down_with_the_first_projectile_method() {
             item:{id:"minecraft:snowball",count:1,components:{"minecraft:dispense_behavior":[
                 {type:"minecraft:drop_item"},
                 {type:"minecraft:shoot_projectile",offset:[1d,2d,3d],scale:5d,power:2f,uncertainty:0f,
-                 sound:{sound:"minecraft:block.note_block.bell",volume:0.5f,pitch:1.25f}},
+                 sound:{sound:{sound_id:"minecraft:block.note_block.bell",range:64f},volume:0.5f,pitch:1.25f}},
                 {type:"minecraft:shoot_projectile",offset:[0d,0d,0d],scale:1d,power:3f,uncertainty:0f}
             ]}}
         }"#).unwrap();
@@ -294,5 +294,6 @@ fn a_spawner_fires_down_with_the_first_projectile_method() {
         assert_eq!(sound.source, horizon_client::sound_engine::NEUTRAL);
         assert_eq!(sound.position, [2.0, 80.0, 3.0]);
         assert_eq!((sound.volume, sound.pitch), (0.5, 1.25));
+        assert_eq!(sound.fixed_range, Some(64.0));
     });
 }

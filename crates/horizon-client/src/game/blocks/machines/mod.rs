@@ -2541,8 +2541,8 @@ impl Game<'_> {
         facing: Direction,
         stack: ItemStack,
         slot: Option<u16>,
-    ) -> super::dispenser::Dispensed {
-        use super::dispenser::{Dispensed::*, shrink};
+    ) -> super::dispenser::DispenseResult {
+        use super::dispenser::{DispenseResult::*, shrink};
         let target = offset(pos, facing);
         let side = facing.opposite();
         let result = self.with_container_at(target, side, |game, into| match into {
@@ -2561,6 +2561,12 @@ impl Game<'_> {
                     return Stop(stack.clone());
                 };
                 let slot = usize::from(slot);
+                // An earlier action can edit the stack before passing it on.
+                // Reserve from that remainder, including on a refused insert.
+                let Some(entry) = game.slot_mut_at(&view, slot) else {
+                    return Stop(stack.clone());
+                };
+                *entry = Some(stack.clone());
                 let at = [target.0, target.1, target.2];
                 game.dropper_into_part(&part, &stack, at, &view, slot);
                 // The transaction already updated the source. A commit callback

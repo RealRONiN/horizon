@@ -91,20 +91,20 @@ pub(super) fn shrink(mut stack: ItemStack) -> Option<ItemStack> {
     (stack.count > 0).then_some(stack)
 }
 
+/// Native dispenser answers pair the remaining stack with a level event.
+pub(super) type Dispensed = (Option<ItemStack>, i32);
+
 /// `DispenseBehavior.DispenseResult`. The next action sees the stack only on a
 /// pass. A native cancellation leaves the item in place and clicks as before.
-pub(super) enum Dispensed {
+pub(super) enum DispenseResult {
     Success(Option<ItemStack>),
     Pass(ItemStack),
     Stop(ItemStack),
     Cancelled(ItemStack),
 }
-use Dispensed::*;
+use DispenseResult::*;
 /// None keeps vanilla's behaviour; an explicit empty remainder consumes the stack.
-fn mod_dispensed(
-    answer: Option<mod_api::Dispensed>,
-    items: &Items,
-) -> Option<(Option<ItemStack>, i32)> {
+fn mod_dispensed(answer: Option<mod_api::Dispensed>, items: &Items) -> Option<Dispensed> {
     use super::api_values::TryIntoEngine;
     answer.and_then(|(stack, event)| Some((stack.try_into_engine(items).ok()?, event)))
 }
@@ -594,7 +594,10 @@ impl Game<'_> {
     }
 
     /// The remainder of a dispense outside a numbered slot.
-    #[cfg(test)]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "native mods may dispense outside a source slot")
+    )]
     pub(super) fn dispense_item(
         &mut self,
         pos: Pos,
@@ -1137,7 +1140,7 @@ impl Game<'_> {
         pos: Pos,
         facing: Direction,
         stack: ItemStack,
-    ) -> Result<Dispensed> {
+    ) -> Result<DispenseResult> {
         let Some(kind) = horizon_client::block_entity_item::entity_data_type_with(
             &stack,
             self.items().get(&stack.item),
@@ -1177,7 +1180,7 @@ impl Game<'_> {
         facing: Direction,
         stack: ItemStack,
         config: &Shot,
-    ) -> Dispensed {
+    ) -> DispenseResult {
         if !super::ominous_item_spawner::projectile(&stack.item) {
             return Pass(stack);
         }
@@ -1195,21 +1198,23 @@ impl Game<'_> {
     /// `ShootProjectileDispenseBehavior.playSuccessSound`: sample volume and
     /// then pitch from the level random, half a block out of the front.
     fn projectile_sound(&mut self, pos: Pos, facing: Direction, config: &Shot) {
-        let (sound, volume, pitch) = match &config.sound {
+        let (sound, fixed_range, volume, pitch) = match &config.sound {
             Some(sound) => (
                 sound.id.as_str(),
+                sound.fixed_range,
                 sound.volume.sample(&mut self.world.random),
                 sound.pitch.sample(&mut self.world.random),
             ),
-            None => ("minecraft:block.dispenser.launch", 1.0, 1.2),
+            None => ("minecraft:block.dispenser.launch", None, 1.0, 1.2),
         };
         let at = Self::dispense_position(pos, facing, 0.5, [0.0; 3]);
-        self.audio.play_on(
+        self.audio.play_on_with_range(
             horizon_client::sound_engine::BLOCKS,
             sound,
             Some([at.x, at.y, at.z]),
             volume,
             pitch,
+            fixed_range,
         );
     }
 
@@ -1305,7 +1310,12 @@ impl Game<'_> {
     // ---- entities placed by items ----
 
     /// `PlaceArmorStandDispenseBehavior.execute`.
-    fn dispense_armor_stand(&mut self, pos: Pos, facing: Direction, stack: ItemStack) -> Dispensed {
+    fn dispense_armor_stand(
+        &mut self,
+        pos: Pos,
+        facing: Direction,
+        stack: ItemStack,
+    ) -> DispenseResult {
         let front = offset(pos, facing);
         let foot = Vec3::new(
             f64::from(front.0) + 0.5,
@@ -1344,7 +1354,7 @@ impl Game<'_> {
     }
     /// `EquipChestBehavior.execute`: a tame, alive, chestless chested horse in front
     /// gets the chest, with its equip sound pitched by two level-random floats.
-    fn dispense_chest(&mut self, pos: Pos, facing: Direction, stack: ItemStack) -> Dispensed {
+    fn dispense_chest(&mut self, pos: Pos, facing: Direction, stack: ItemStack) -> DispenseResult {
         if &*stack.item != "minecraft:chest" {
             return Pass(stack);
         }
@@ -1379,7 +1389,7 @@ impl Game<'_> {
         Pass(stack)
     }
     /// `PlaceBoatDispenseBehavior.execute`.
-    fn dispense_boat(&mut self, pos: Pos, facing: Direction, stack: ItemStack) -> Dispensed {
+    fn dispense_boat(&mut self, pos: Pos, facing: Direction, stack: ItemStack) -> DispenseResult {
         let Some((wood, chest)) = self.dispensed_boat_wood(&stack) else {
             return Pass(stack);
         };
@@ -1428,7 +1438,12 @@ impl Game<'_> {
         Success(shrink(stack))
     }
     /// `PlaceMinecartDispenseBehavior.execute`.
-    fn dispense_minecart(&mut self, pos: Pos, facing: Direction, stack: ItemStack) -> Dispensed {
+    fn dispense_minecart(
+        &mut self,
+        pos: Pos,
+        facing: Direction,
+        stack: ItemStack,
+    ) -> DispenseResult {
         let Some(kind) = self
             .vehicle_item_type(&stack)
             .and_then(|id| super::minecarts::CartKind::from_id(&id))
@@ -1483,7 +1498,7 @@ impl Game<'_> {
         pos: Pos,
         facing: Direction,
         stack: ItemStack,
-    ) -> Result<Dispensed> {
+    ) -> Result<DispenseResult> {
         let target = Self::pos_of(offset(pos, facing));
         let picked =
             self.with_level(|b, level, ticks| b.bucket_pickup(level, ticks, target, false));
@@ -1549,7 +1564,7 @@ impl Game<'_> {
         pos: Pos,
         facing: Direction,
         stack: ItemStack,
-    ) -> Result<Dispensed> {
+    ) -> Result<DispenseResult> {
         let target = offset(pos, facing);
         let target_pos = Self::pos_of(target);
         let name = self.dispenser_block_name(target);
@@ -1659,7 +1674,7 @@ impl Game<'_> {
         pos: Pos,
         facing: Direction,
         mut stack: ItemStack,
-    ) -> Result<Dispensed> {
+    ) -> Result<DispenseResult> {
         let target = offset(pos, facing);
         let target_pos = Self::pos_of(target);
         let ask = self.bonemeal(target_pos, false, &mut stack);
@@ -1689,7 +1704,7 @@ impl Game<'_> {
     }
     /// `SpawnTNTDispenseBehavior.execute`. Feeding a sulfur cube is a separate
     /// action, ordered before this one in the stock TNT list.
-    fn dispense_tnt(&mut self, pos: Pos, facing: Direction, stack: ItemStack) -> Dispensed {
+    fn dispense_tnt(&mut self, pos: Pos, facing: Direction, stack: ItemStack) -> DispenseResult {
         let front = offset(pos, facing);
         let target = Self::pos_of(front);
         if !self.tnt_prime_allowed(target) {
@@ -1725,7 +1740,7 @@ impl Game<'_> {
         pos: Pos,
         facing: Direction,
         stack: ItemStack,
-    ) -> Result<Dispensed> {
+    ) -> Result<DispenseResult> {
         let target = offset(pos, facing);
         let free = &*stack.item == "minecraft:wither_skeleton_skull"
             && self.res.facts().is_air(self.block_at(target))
@@ -1783,7 +1798,7 @@ impl Game<'_> {
         pos: Pos,
         facing: Direction,
         stack: ItemStack,
-    ) -> Result<Dispensed> {
+    ) -> Result<DispenseResult> {
         let target = offset(pos, facing);
         if self.res.facts().is_air(self.block_at(target))
             && self.can_spawn_golem([target.0, target.1, target.2])
@@ -1810,7 +1825,7 @@ impl Game<'_> {
         facing: Direction,
         stack: ItemStack,
         slot: Option<u16>,
-    ) -> Result<Dispensed> {
+    ) -> Result<DispenseResult> {
         let front = offset(pos, facing);
         let below_empty = self
             .res
@@ -1918,7 +1933,7 @@ impl Game<'_> {
         pos: Pos,
         facing: Direction,
         stack: ItemStack,
-    ) -> Result<Dispensed> {
+    ) -> Result<DispenseResult> {
         let target = offset(pos, facing);
         let state = self.block_at(target);
         let name = self.dispenser_block_name(target);
@@ -1953,7 +1968,7 @@ impl Game<'_> {
         pos: Pos,
         facing: Direction,
         stack: ItemStack,
-    ) -> Result<Dispensed> {
+    ) -> Result<DispenseResult> {
         let target = offset(pos, facing);
         let state = self.block_at(target);
         if &*self.dispenser_block_name(target) == "minecraft:respawn_anchor" {
@@ -1992,7 +2007,7 @@ impl Game<'_> {
         pos: Pos,
         facing: Direction,
         stack: ItemStack,
-    ) -> Result<Dispensed> {
+    ) -> Result<DispenseResult> {
         let target = offset(pos, facing);
         let sheared =
             self.shear_beehive(target, &stack)? || self.shear_entity_with(target, &stack)?;
@@ -2240,7 +2255,11 @@ impl Game<'_> {
             },
         );
     }
-    #[cfg(test)]
+    /// Shearing without a supplied tool, including calls from native mods.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "native mods may shear without a supplied tool")
+    )]
     pub(super) fn shear_entity(&mut self, target: Pos) -> Result<bool> {
         self.shear_entity_with(target, &ItemStack::new("minecraft:shears", 1))
     }
@@ -2490,7 +2509,7 @@ impl Game<'_> {
         true
     }
     /// `BrushArmadilloDispenseBehavior.execute`: brush the first willing armadillo.
-    fn dispense_brush(&mut self, pos: Pos, facing: Direction, stack: ItemStack) -> Dispensed {
+    fn dispense_brush(&mut self, pos: Pos, facing: Direction, stack: ItemStack) -> DispenseResult {
         let target = offset(pos, facing);
         let armadillos: Vec<usize> = self
             .targets_at(target)
@@ -2598,7 +2617,7 @@ impl Game<'_> {
         facing: Direction,
         stack: ItemStack,
         id: &str,
-    ) -> Result<Dispensed> {
+    ) -> Result<DispenseResult> {
         let target = offset(pos, facing);
         let edge = Self::dispense_position(pos, facing, 0.500_009_999_999_747_4, [0.; 3]);
         let hit = super::Hit {
@@ -2653,7 +2672,7 @@ impl Game<'_> {
         pos: Pos,
         facing: Direction,
         stack: ItemStack,
-    ) -> Result<Dispensed> {
+    ) -> Result<DispenseResult> {
         let target = offset(pos, facing);
         let water = stack.potion() == Some("minecraft:water");
         let name = self.dispenser_block_name(target);
