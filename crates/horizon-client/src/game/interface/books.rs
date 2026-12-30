@@ -1335,28 +1335,32 @@ impl Game<'_> {
     }
     /// Let listeners inspect the book before borrowing the menu or the player's
     /// inventory. A listener can replace either the book or the whole lectern.
-    pub(super) fn allow_lectern_take(&mut self, key: (i32, i32, i32)) -> bool {
-        let pos = [key.0, key.1, key.2];
-        let Some(player) = self.native_acting_player() else {
-            return false;
+    pub(super) fn approve_lectern_take(
+        &mut self,
+        key: (i32, i32, i32),
+    ) -> Option<(mod_api::BlockEntityRef, ItemStack)> {
+        let player = self.native_acting_player()?;
+        let level = self.level(self.dim.id())?;
+        let lectern = self.block_entity(level, [key.0, key.1, key.2])?;
+        let BlockEntity::Lectern(l) = self.world.block_entities.get(&key)? else {
+            return None;
         };
-        let Some(level) = self.level(self.dim.id()) else {
-            return false;
-        };
-        let Some(lectern) = self.block_entity(level, pos) else {
-            return false;
-        };
-        let Some(BlockEntity::Lectern(l)) = self.world.block_entities.get(&key) else {
-            return false;
-        };
-        let Some(book) = l.book.clone() else {
-            return false;
-        };
+        let book = l.book.clone()?;
         let mut canceled = false;
         self.native_player_take_lectern_book_pre(player, lectern, &book, &mut canceled);
-        !canceled
-            && self.native_acting_player() == Some(player)
-            && self.block_entity(level, pos) == Some(lectern)
+        (!canceled && self.native_acting_player() == Some(player)).then_some((lectern, book))
+    }
+
+    /// Finish the guest turn before this check. Other callbacks can still
+    /// replace the approved book while the server restores the reader.
+    pub(super) fn same_lectern_book(
+        &self,
+        key: (i32, i32, i32),
+        (lectern, book): (mod_api::BlockEntityRef, ItemStack),
+    ) -> bool {
+        self.level(self.dim.id())
+            .and_then(|level| self.block_entity(level, [key.0, key.1, key.2]))
+            == Some(lectern)
             // Stack equality deliberately ignores provenance. A listener may
             // swap in another tracked copy of the same edition.
             && matches!(self.world.block_entities.get(&key),
@@ -1379,7 +1383,9 @@ impl Game<'_> {
             && self.lan_acting_uuid.is_some()
             && self.may_build()
             && mod_api::__private::listened(mod_api::HookId::PlayerTakeLecternBookPre)
-            && !self.allow_lectern_take(key)
+            && !self
+                .approve_lectern_take(key)
+                .is_some_and(|approved| self.same_lectern_book(key, approved))
         {
             return;
         }

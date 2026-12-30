@@ -12,7 +12,7 @@ use super::{
 use horizon_client::{
     containers::BlockEntity,
     items::ItemStack,
-    menu::{AnvilCraft, Kind, Menu},
+    menu::{AnvilCraft, Input, Kind, Menu},
     sound_engine::BLOCKS,
 };
 use horizon_core::random::RandomSource;
@@ -560,10 +560,14 @@ impl Game<'_> {
             return false;
         }
         let generation = guest.menu_generation;
-        self.as_guest_here(conn, |game| game.allow_lectern_take(key)) == Some(true)
+        self.as_guest_here(conn, |game| game.approve_lectern_take(key))
+            .flatten()
+            .is_some_and(|approved| self.same_lectern_book(key, approved))
             && self.lan.as_ref().is_some_and(|host| {
                 host.hub.guest(conn).is_some_and(|g| {
-                    g.menu_generation == generation && self.lan_lectern_valid(g, key)
+                    g.menu_generation == generation
+                        && matches!(g.game_mode, 0 | 1)
+                        && self.lan_lectern_valid(g, key)
                 }) && host
                     .play
                     .get(&conn)
@@ -657,9 +661,13 @@ impl Game<'_> {
         };
         // Quarantine keeps a held book on the lectern: the click only corrects the client.
         let held = self.quarantine_holds_lectern_book(conn, p.container);
-        let handled = self.lan_lectern_op(conn, p.container, false, |menu, env| {
+        // The lectern's only slot also accepts ordinary container clicks.
+        // A swap, throw or pickup can remove the book without pressing Take.
+        let action = input(p.input);
+        let take = !held && p.slot == 0 && !matches!(action, Input::Clone | Input::QuickCraft);
+        let handled = self.lan_lectern_op(conn, p.container, take, |menu, env| {
             if !held {
-                let _ = menu.click(env, i32::from(p.slot), i32::from(p.button), input(p.input));
+                let _ = menu.click(env, i32::from(p.slot), i32::from(p.button), action);
             }
         });
         if handled {

@@ -1,7 +1,7 @@
 //! The `player_take_lectern_book_pre` hook (see `hooks/mod.rs`).
 
 pub trait Hooks {
-    /// A server player who may take the book pressed Take Book. The book is
+    /// A server player tries to take a book by button or slot click. It is
     /// still on the lectern. Cancel to leave it there, without adding it to
     /// the player's inventory or dropping it. Reading and turning pages never
     /// ask. A successful removal is announced by `player_take_lectern_book`.
