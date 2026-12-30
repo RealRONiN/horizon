@@ -416,11 +416,31 @@ fn over([x, y, w, h]: [f32; 4], [px, py]: [f32; 2]) -> bool {
     px >= x && py >= y && px < x + w && py < y + h
 }
 
+/// Allocated per group, including for copies that can be drawn alongside the original.
+#[derive(Debug)]
+struct GroupId(usize);
+
+impl Default for GroupId {
+    fn default() -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+impl Clone for GroupId {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
 /// The widgets of one screen in focus order, and which one has the keyboard focus.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// Keep the group alive across layout changes. Cloning creates an independent group.
+#[derive(Clone, Debug, Default)]
 // exhaustive: every field is private; mods build it with `Widgets::new`
 // no wire: holds Widget; mod-side state
 pub struct Widgets {
+    group: GroupId,
     widgets: Vec<Widget>,
     focus: Option<usize>,
     /// Capture is independent of keyboard focus: Tab cannot transfer a held drag.
@@ -430,6 +450,18 @@ pub struct Widgets {
     parents: Vec<Option<usize>>,
     /// The last left press's time, for double clicks.
     last_press: Option<u64>,
+}
+
+// Snapshot identity is independent of the group's editable state.
+impl PartialEq for Widgets {
+    fn eq(&self, other: &Self) -> bool {
+        self.widgets == other.widgets
+            && self.focus == other.focus
+            && self.dragging == other.dragging
+            && self.bar_y == other.bar_y
+            && self.parents == other.parents
+            && self.last_press == other.last_press
+    }
 }
 
 macro_rules! control {
@@ -588,6 +620,7 @@ impl Widgets {
             let paint = controls::Paint {
                 rect,
                 state: WidgetState {
+                    group: self.group.0,
                     id: index,
                     active,
                     hovered: place.contains(mouse),

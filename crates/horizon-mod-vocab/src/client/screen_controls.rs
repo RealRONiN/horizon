@@ -136,6 +136,8 @@ pub enum LabelLayout {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, horizon_mod_api_macros::Wire)]
 #[non_exhaustive]
 pub struct WidgetState {
+    /// Identifies the retained group within this mod. Direct drawing defaults to group zero.
+    pub group: usize,
     /// Index in the mod's widget group.
     pub id: usize,
     /// Whether the control accepts input.
@@ -150,6 +152,7 @@ impl WidgetState {
     /// An active control without hover or focus.
     pub fn new(id: usize) -> Self {
         Self {
+            group: 0,
             id,
             active: true,
             hovered: false,

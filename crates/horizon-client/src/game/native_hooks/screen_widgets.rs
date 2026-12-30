@@ -62,6 +62,7 @@ impl Game<'_> {
                         key: widgets::key_of(&(widget.mod_id, &widget.answer.id)),
                         kind: mod_api::ScreenControlKind::Button,
                         visible: widget.answer.rect,
+                        snapshot_only: false,
                     },
                 );
             }

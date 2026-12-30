@@ -353,3 +353,6 @@ fn label_layouts_clip_styled_text_and_measure_the_ellipsis() {
         widgets::set_narrating(narrating);
     });
 }
+
+#[path = "../screen_controls/tests/retained.rs"]
+mod retained;

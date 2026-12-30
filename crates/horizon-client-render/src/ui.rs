@@ -2071,7 +2071,7 @@ impl EditBox {
         let rect = self
             .frame
             .unwrap_or([self.x, self.y, self.width, self.height]);
-        crate::widgets::target_as(rect, crate::widgets::Kind::Field);
+        crate::widgets::target_with_focus(rect, crate::widgets::Kind::Field, self.focused);
         crate::widgets::narratable(|| {
             let value = format.map_or_else(|| self.value.clone(), Text::plain);
             crate::widgets::Narratable::edit_box(self.message.clone(), value, rect)

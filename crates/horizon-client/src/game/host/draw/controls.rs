@@ -33,9 +33,13 @@ impl Registration {
         role: ScreenControlKind,
         state: Option<WidgetState>,
     ) {
-        if !draw.visible(rect) {
+        let visible = draw.clips.visible_rect(rect);
+        let snapshot_only = !draw.visible(rect);
+        if snapshot_only {
             widgets::discard_control(self.mark, self.narration);
-            return;
+            if !drawable(visible) {
+                return;
+            }
         }
         let Some(state) = state else { return };
         let row = match role {
@@ -43,7 +47,13 @@ impl Registration {
             _ => None,
         };
         let owner = mod_api::content::crash::current_native_mod();
-        let key = widgets::key_of(&(owner, state.id, std::mem::discriminant(&role), row));
+        let key = widgets::key_of(&(
+            owner,
+            state.group,
+            state.id,
+            std::mem::discriminant(&role),
+            row,
+        ));
         let focused = state.active && state.focused;
         if widgets::narratables_mark() > self.narration {
             widgets::last_narratable(|item| {
@@ -66,7 +76,8 @@ impl Registration {
             ControlTag {
                 key,
                 kind: role,
-                visible: draw.clips.visible_rect(rect),
+                visible,
+                snapshot_only,
             },
         );
     }

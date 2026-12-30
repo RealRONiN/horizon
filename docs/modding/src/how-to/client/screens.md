@@ -115,8 +115,10 @@ fn screen_controls(&self, _: &dyn ClientHost, event: &mut ScreenControlsEvent<'_
 `name` uses the registered control name when available. Otherwise the tree takes a slug
 of the label before the colon or numbers the target, as in `row-0`. Repeated labels are
 numbered in draw order. An anonymous row names a position. Keep `id` for this opening of
-the screen only. It follows layout changes and GUI scaling. For a retained group, keep
-the order of widget creation stable when rebuilding it. An id from a closed screen or
+the screen only. It follows layout changes and GUI scaling. Keep retained groups alive
+and update their rectangles on resize. Creating or cloning a group gives it a separate
+identity, so it can be hidden without moving its decorations to a neighbouring group.
+An id from a closed screen or
 absent from this frame is ignored.
 
 A decoration lasts until cleared or the screen closes. To clear it push
