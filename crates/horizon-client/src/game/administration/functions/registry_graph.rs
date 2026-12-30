@@ -837,6 +837,13 @@ impl Graph {
                 }
             };
             for reference in references {
+                let reference = match reference {
+                    fields::Reference::Holder(reference) => reference,
+                    fields::Reference::Origin(path) => {
+                        origins.entry(key.clone()).or_insert(path);
+                        continue;
+                    }
+                };
                 let Some(id) = parse_identifier(&reference.name) else {
                     (faulty.entry(key.clone()))
                         .or_insert_with(|| format!("invalid identifier {}", reference.name));
@@ -872,9 +879,6 @@ impl Graph {
                 });
             }
             graph.insert(key.clone(), edges);
-            if let Some(path) = self.fields.origin.take() {
-                origins.insert(key.clone(), path);
-            }
         }
         for ((registry, tag), ids) in missing {
             errors.push(format!(

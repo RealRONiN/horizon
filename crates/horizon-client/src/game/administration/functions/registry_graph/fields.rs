@@ -1,5 +1,5 @@
 //! Holder fields from the 26.3 loot/number/advancement codecs. Unknown JSON fields are not codecs.
-use super::{Reference, Registries, Registry, parse_identifier};
+use super::{Registries, Registry, parse_identifier};
 use serde_json::Value;
 
 pub(super) fn kind(name: &str) -> &str {
@@ -32,6 +32,13 @@ fn value_kind(value: &Value) -> &str {
         .unwrap_or("")
 }
 
+/// A field can refer to a registry holder or require a parameter from the
+/// caller. Both are meaningful only after the entire entry decodes.
+pub(super) enum Reference {
+    Holder(super::Reference),
+    Origin(String),
+}
+
 pub(super) fn references<'a>(
     value: &Value,
     registry: Registry,
@@ -39,7 +46,6 @@ pub(super) fn references<'a>(
     warnings: &mut Vec<(String, String)>,
 ) -> Result<std::vec::Drain<'a, Reference>, Vec<String>> {
     visitor.follow = true;
-    visitor.origin = None;
     visitor.value(value, registry, "");
     warnings.append(&mut visitor.warnings);
     if visitor.errors.is_empty() {
@@ -54,8 +60,6 @@ pub(super) fn references<'a>(
 /// and reusing its reference buffer across entries.
 #[derive(Default)]
 pub(super) struct Fields {
-    /// First provider in the current entry whose validation requires an ORIGIN.
-    pub(super) origin: Option<String>,
     registries: Option<Registries>,
     references: Vec<Reference>,
     errors: Vec<String>,
@@ -106,13 +110,13 @@ impl Fields {
 
     fn holder(&mut self, value: &Value, registry: Registry, path: &str) {
         match value {
-            Value::String(name) => self.references.push(Reference {
+            Value::String(name) => self.references.push(Reference::Holder(super::Reference {
                 registry,
                 name: name.clone(),
                 path: path.to_owned(),
                 tag: false,
                 follow: self.follow,
-            }),
+            })),
             Value::Array(_) if matches!(registry, Registry::Modifier | Registry::Slots) => {
                 let field = if registry == Registry::Modifier {
                     "functions"
@@ -157,13 +161,15 @@ impl Fields {
 
     fn set(&mut self, value: &Value, registry: Registry, path: &str) {
         match value {
-            Value::String(name) if name.starts_with('#') => self.references.push(Reference {
-                registry,
-                name: name[1..].to_owned(),
-                path: path.to_owned(),
-                tag: true,
-                follow: self.follow,
-            }),
+            Value::String(name) if name.starts_with('#') => {
+                self.references.push(Reference::Holder(super::Reference {
+                    registry,
+                    name: name[1..].to_owned(),
+                    path: path.to_owned(),
+                    tag: true,
+                    follow: self.follow,
+                }))
+            }
             Value::Array(values) => {
                 for (index, child) in values.iter().enumerate() {
                     self.holder(child, registry, &format!("{path}[{index}]"));
@@ -346,13 +352,13 @@ impl Fields {
             "set_contents" => self.entries(&value["entries"], &format!("{path}.entries")),
             "set_loot_table" => {
                 if let Some(name) = value["loot_table_id"].as_str() {
-                    self.references.push(Reference {
+                    self.references.push(Reference::Holder(super::Reference {
                         registry: Registry::Table,
                         name: name.to_owned(),
                         path: format!("{path}.loot_table_id"),
                         tag: false,
                         follow: false,
-                    });
+                    }));
                 }
             }
             "set_count" => self.field(value, "count", Registry::Int, path),
@@ -488,7 +494,7 @@ impl Fields {
         match value_kind(value) {
             // `EnvironmentAttributeProvider.getRequiredParams`. A bind-only
             // field such as random_chance.chance never calls validate.
-            "environment_attribute" if self.follow && self.origin.is_none() => {
+            "environment_attribute" if self.follow => {
                 if value["attribute"]
                     .as_str()
                     .and_then(|id| {
@@ -496,7 +502,7 @@ impl Fields {
                     })
                     .is_some_and(|a| a.positional())
                 {
-                    self.origin = Some(path.to_owned());
+                    self.references.push(Reference::Origin(path.to_owned()));
                 }
             }
             "conditional" => {

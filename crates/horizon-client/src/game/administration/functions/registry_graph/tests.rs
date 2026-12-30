@@ -13,7 +13,10 @@ fn truth() -> Value {
 
 #[test]
 fn environment_providers_are_checked_in_the_numeric_context_of_nested_loot() {
-    let mut graph = Graph::default();
+    let mut graph = Graph {
+        fields: fields::Fields::new(Registries::default()),
+        ..Graph::default()
+    };
     let key = Key::element(Registry::Modifier, "p:change".into());
     let attribute = |id: &str| json!({"type":"environment_attribute", "attribute":id});
     let from_float = |v: Value| json!({"type":"from_float", "input":v});
