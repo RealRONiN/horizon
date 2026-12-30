@@ -1489,7 +1489,9 @@ struct Game<'a> {
     resize_state: Option<ResizeState>,
     renderer: Option<Renderer>,
     /// Avoid an endless rebuild loop if the new device is lost as well.
-    device_recovery: DeviceRecovery,
+    last_device_recovery: Option<Instant>,
+    /// Which API Auto retried on the first loss, until it tries a different one.
+    retried_device_api: Option<GraphicsApi>,
     /// Whether this run wrote a device-loss marker, and when it may go (`gfx::safe_start`).
     safe_start_proof: horizon_client::gfx::safe_start::Proof,
     /// CPU geometry storage retained across frames, including empty/title frames.
@@ -8269,9 +8271,14 @@ impl Game<'_> {
         let auto = fallback_api == GraphicsApi::Auto
             && env_api.is_none()
             && std::env::var_os("WGPU_BACKEND").is_none();
-        let alternate =
-            self.device_recovery
-                .alternate(Instant::now(), lost, auto, std::env::consts::OS)?;
+        let alternate = alternate_after_loss(
+            &mut self.last_device_recovery,
+            &mut self.retried_device_api,
+            Instant::now(),
+            lost,
+            auto,
+            std::env::consts::OS,
+        )?;
         log::warn!("Horizon: rebuilding the renderer after graphics device loss");
         // Drop the old surface and device before opening another on this window.
         let mut old = self
@@ -12640,7 +12647,8 @@ impl<'a> Game<'a> {
             window: None,
             resize_state: None,
             renderer: None,
-            device_recovery: DeviceRecovery::default(),
+            last_device_recovery: None,
+            retried_device_api: None,
             safe_start_proof: settings.device_loss_proof.clone(),
             entity_vertices: Vec::new(),
             entity_draw: Default::default(),
@@ -14153,40 +14161,32 @@ fn block_entity_reach(resources: &Resources) -> Arc<[u8]> {
 
 const REPEATED_DEVICE_LOSS: &str = "the graphics device was lost again after recovery";
 
-#[derive(Default)]
-struct DeviceRecovery {
-    last: Option<Instant>,
-    retried: Option<GraphicsApi>,
-}
-
-impl DeviceRecovery {
-    /// Retry the current API on the first loss. If the replacement loses it again
-    /// within a minute, let Linux Auto try the next API once, as at startup.
-    fn alternate(
-        &mut self,
-        now: Instant,
-        lost: Option<GraphicsApi>,
-        auto: bool,
-        os: &str,
-    ) -> Result<Option<GraphicsApi>> {
-        use horizon_client::gfx::safe_start;
-        if self
-            .last
-            .replace(now)
-            .is_none_or(|at| now.duration_since(at) >= safe_start::HEALTHY_AFTER_RECOVERY)
-        {
-            self.retried = lost.filter(|_| auto);
-            return Ok(None);
-        }
-        if os == "linux"
-            && auto
-            && self.retried.take() == lost
-            && let Some(next) = lost.and_then(|api| safe_start::fallback_api_for_hang(api, os))
-        {
-            return Ok(Some(next));
-        }
-        Err(REPEATED_DEVICE_LOSS.into())
+/// Retry the current API on the first loss. If the replacement loses it again
+/// within a minute, let Linux Auto try the next API once, as at startup.
+fn alternate_after_loss(
+    last: &mut Option<Instant>,
+    retried: &mut Option<GraphicsApi>,
+    now: Instant,
+    lost: Option<GraphicsApi>,
+    auto: bool,
+    os: &str,
+) -> Result<Option<GraphicsApi>> {
+    use horizon_client::gfx::safe_start;
+    if last
+        .replace(now)
+        .is_none_or(|at| now.duration_since(at) >= safe_start::HEALTHY_AFTER_RECOVERY)
+    {
+        *retried = lost.filter(|_| auto);
+        return Ok(None);
     }
+    if os == "linux"
+        && auto
+        && retried.take() == lost
+        && let Some(next) = lost.and_then(|api| safe_start::fallback_api_for_hang(api, os))
+    {
+        return Ok(Some(next));
+    }
+    Err(REPEATED_DEVICE_LOSS.into())
 }
 
 /// Backoff delays between retries on the session's previous graphics backend
@@ -14265,7 +14265,7 @@ where
 
 #[cfg(test)]
 mod device_recovery_tests {
-    use super::{DEVICE_RECOVERY_RETRY_DELAYS, DeviceRecovery, recover_renderer_with_retry};
+    use super::{DEVICE_RECOVERY_RETRY_DELAYS, alternate_after_loss, recover_renderer_with_retry};
     use horizon_client::graphics::GraphicsApi;
     use std::time::{Duration, Instant};
 
@@ -14274,8 +14274,9 @@ mod device_recovery_tests {
         use GraphicsApi::{OpenGl, Vulkan};
         let start = Instant::now();
         let again = start + Duration::from_secs(3);
-        let mut recovery = DeviceRecovery::default();
-        let mut lose = |at, api| recovery.alternate(at, Some(api), true, "linux");
+        let (mut last, mut retried) = (None, None);
+        let mut lose =
+            |at, api| alternate_after_loss(&mut last, &mut retried, at, Some(api), true, "linux");
         assert_eq!(lose(start, Vulkan).unwrap(), None);
         assert_eq!(lose(again, Vulkan).unwrap(), Some(OpenGl));
         assert!(lose(again, OpenGl).is_err());
@@ -14287,9 +14288,11 @@ mod device_recovery_tests {
             (Some(OpenGl), true, "linux"),
             (None, true, "linux"),
         ] {
-            let mut recovery = DeviceRecovery::default();
-            recovery.alternate(start, first, auto, os).unwrap();
-            assert!(recovery.alternate(again, Some(Vulkan), auto, os).is_err());
+            let (mut last, mut retried) = (None, None);
+            let mut lose =
+                |at, api| alternate_after_loss(&mut last, &mut retried, at, api, auto, os);
+            lose(start, first).unwrap();
+            assert!(lose(again, Some(Vulkan)).is_err());
         }
     }
 
