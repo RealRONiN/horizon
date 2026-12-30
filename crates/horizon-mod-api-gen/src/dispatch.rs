@@ -931,6 +931,7 @@ pub(super) fn emit<'a>(
             _ if answered || hook.collect_validator.is_some() => {
                 format!("super::entered_with_id(HookId::{hook_id}, \"{name}\")")
             }
+            _ if name == "client_packet_body" => "super::entered_client_packet_body(packet)".into(),
             _ => format!("super::entered(HookId::{hook_id}, \"{name}\")"),
         };
         // One callee's call: a mod's, or a scoped hook's part's.
