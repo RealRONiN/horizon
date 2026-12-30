@@ -821,7 +821,7 @@ impl Loading {
             timing.renderer.as_millis(),
             game_ms
         );
-        let _app = startup::quiet_step("handoff.app");
+        let _app = startup::quiet_step("handoff.build_app");
         Ok(Some(app_hook::app_for(game)))
     }
 }
