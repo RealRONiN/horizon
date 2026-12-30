@@ -198,3 +198,148 @@ fn placing_a_book_clears_powered_and_the_bulb_below() {
         "the bulb below heard the lectern stop signalling"
     );
 }
+
+fn library(game: &mut Game<'_>) {
+    use crate::game::native_item_places::tests::{guest, open_to_lan};
+    use horizon_client::chunk::Chunk;
+    use std::sync::Arc;
+
+    open_to_lan(game);
+    game.world
+        .chunks
+        .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+    lectern(
+        game,
+        [8, 64, 8],
+        true,
+        Some(ItemStack::new("minecraft:written_book", 1)),
+    );
+    for conn in [1, 2] {
+        let mut reader = guest(conn);
+        reader.position = [8.5, 64.0, 7.5];
+        game.lan.as_mut().unwrap().hub.guests.push(reader);
+        game.lan_open_lectern(conn, (8, 64, 8));
+    }
+}
+
+fn take_book(game: &mut Game<'_>, conn: u32) {
+    let window = game.lan.as_ref().unwrap().play[&conn]
+        .lectern
+        .as_ref()
+        .unwrap()
+        .window;
+    game.lan_station_button(conn, window, 3);
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_library_can_refuse_a_guest_take_and_hears_only_the_successful_removal() {
+    use crate::game::native_entity_refs::tests::with_game;
+    use mod_api::{
+        Flow, Hooks, ModEntry, PlayerTakeLecternBookEvent, PlayerTakeLecternBookPreEvent,
+        ServerHost,
+    };
+    use std::sync::{Arc, Mutex};
+
+    struct Library(Arc<Mutex<Vec<u128>>>);
+    #[mod_api::__subscriptions]
+    impl Hooks for Library {
+        fn player_take_lectern_book_pre(
+            &self,
+            host: &mut dyn ServerHost,
+            event: &mut PlayerTakeLecternBookPreEvent<'_>,
+        ) -> Flow {
+            if host.player(123) == Some(event.player)
+                && event.lectern.position(host) == Some([8, 64, 8])
+                && event.book.item().id(host) == "minecraft:written_book"
+            {
+                return Flow::Cancel;
+            }
+            Flow::Continue
+        }
+
+        fn player_take_lectern_book(
+            &self,
+            _host: &mut dyn ServerHost,
+            event: &mut PlayerTakeLecternBookEvent<'_>,
+        ) {
+            assert_eq!(event.pos, [8, 64, 8]);
+            assert_eq!(event.book, "minecraft:written_book");
+            self.0.lock().unwrap().push(event.player);
+        }
+    }
+
+    let borrowers = Arc::new(Mutex::new(Vec::new()));
+    let library_mod = ModEntry::new("library", Box::new(Library(borrowers.clone())));
+    mod_platform::testing::with_mods(vec![library_mod].into(), || {
+        with_game(|game| {
+            library(game);
+            take_book(game, 1);
+            assert_eq!(state_at(game, [8, 64, 8]).0, "true");
+            let book = ItemStack::new("minecraft:written_book", 1);
+            assert_eq!(game.lectern_menu((8, 64, 8)).unwrap().slot(0), Some(&book));
+            assert!(
+                game.lan.as_ref().unwrap().hub.guests[0]
+                    .inventory
+                    .iter()
+                    .all(Option::is_none)
+            );
+            assert!(borrowers.lock().unwrap().is_empty());
+
+            take_book(game, 2);
+            assert_eq!(state_at(game, [8, 64, 8]).0, "false");
+            let reader = &game.lan.as_ref().unwrap().hub.guests[1];
+            assert_eq!(
+                reader.inventory.iter().flatten().collect::<Vec<_>>(),
+                [&book]
+            );
+            assert_eq!(*borrowers.lock().unwrap(), [124]);
+        });
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_listener_replacing_the_book_does_not_hand_out_either_copy() {
+    use crate::game::native_entity_refs::tests::with_game;
+    use mod_api::{Flow, Hooks, ModEntry, PlayerTakeLecternBookPreEvent, ServerHost};
+
+    struct Republish;
+    #[mod_api::__subscriptions]
+    impl Hooks for Republish {
+        fn player_take_lectern_book_pre(
+            &self,
+            host: &mut dyn ServerHost,
+            event: &mut PlayerTakeLecternBookPreEvent<'_>,
+        ) -> Flow {
+            let horizon_core::nbt::Tag::Compound(data) =
+                horizon_core::nbt::parse_snbt(r#"{Book:{id:"minecraft:writable_book",count:1}}"#)
+                    .unwrap()
+                    .0
+            else {
+                unreachable!()
+            };
+            assert_eq!(event.lectern.replace_data(host, data), Ok(true));
+            Flow::Continue
+        }
+    }
+
+    let republish = ModEntry::new("republish", Box::new(Republish));
+    mod_platform::testing::with_mods(vec![republish].into(), || {
+        with_game(|game| {
+            library(game);
+            take_book(game, 1);
+            let menu = game.lectern_menu((8, 64, 8)).unwrap();
+            assert_eq!(
+                menu.slot(0).unwrap().item.as_ref(),
+                "minecraft:writable_book"
+            );
+            assert!(
+                game.lan.as_ref().unwrap().hub.guests[0]
+                    .inventory
+                    .iter()
+                    .all(Option::is_none)
+            );
+        });
+    });
+}
