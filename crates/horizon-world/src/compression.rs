@@ -182,6 +182,11 @@ fn zlib_encode(bytes: &[u8]) -> io::Result<Vec<u8>> {
     })
 }
 
+/// Drop the idle worker's chunk compressor. Each chunk starts its own zlib stream.
+pub fn release_zlib_encoder() {
+    DEFLATER.set(None);
+}
+
 /// The zlib stream in `bytes` decoded onto `output`, at most `max_output`
 /// bytes in all. A whole stream that fits is inflated straight into
 /// `output`, which grows as it fills (from about eight times the stream,
@@ -518,6 +523,7 @@ mod tests {
             seed
         };
         for n in [0usize, 1, 8192, 65536, 200_000] {
+            release_zlib_encoder();
             for kind in 0..3 {
                 let bytes: Vec<u8> = (0..n)
                     .map(|i| match kind {
