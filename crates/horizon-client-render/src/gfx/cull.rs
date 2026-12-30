@@ -1666,16 +1666,22 @@ impl Cull {
             r.state.store(FREE, Ordering::Release);
         }
         self.stamp = self.stamp.wrapping_add(1).max(1);
-        self.test_data.clear();
-        self.test_slots.clear();
-        self.test_indices.clear();
-        self.total = 0;
+        self.clear_tests();
         let (culls, probe) = match self.always || always {
             true => (true, false),
             false => gate(self.gated, self.stamp),
         };
         self.probe = probe;
         culls
+    }
+
+    /// GPU-generated solid lists have their own gate and readback. They can still use
+    /// this frame's Hi-Z pyramid for the camera's CPU-listed translucent draws.
+    pub(super) fn clear_tests(&mut self) {
+        self.test_data.clear();
+        self.test_slots.clear();
+        self.test_indices.clear();
+        self.total = 0;
     }
 
     /// Whether this frame has boxes to test, which builds the depth pyramid.
@@ -1769,8 +1775,8 @@ impl Cull {
         true
     }
 
-    /// Keep the camera's final blend or OIT order. A mixed section shares its deferred
-    /// solid test. A translucent-only section can use the same pyramid with its own box.
+    /// Keep the camera's final blend or OIT order. Share a deferred solid test when
+    /// possible. Glass-only sections and GPU-listed solids can use a separate Hi-Z box.
     pub(super) fn attach_translucent(
         &mut self,
         device: &wgpu::Device,
