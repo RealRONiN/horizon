@@ -403,9 +403,23 @@ fn expand_mapped(
     Ok(out.text)
 }
 
+/// An `#include`'s `<...>` or `"..."` without a comment after it, which
+/// shaderc allows. Anything else after it is left in place and refused.
+pub(crate) fn before_comment(target: &str) -> &str {
+    let close = if target.starts_with('<') { '>' } else { '"' };
+    let Some(end) = target.get(1..).and_then(|t| t.find(close)) else {
+        return target;
+    };
+    let (name, rest) = target.split_at(end + 2);
+    let rest = rest.trim_start();
+    let comment = rest.starts_with("//") || (rest.starts_with("/*") && rest.ends_with("*/"));
+    if comment { name } else { target }
+}
+
 /// `<ns:path>` under `shaders/include` (`minecraft` when there's no namespace), or `"path"` from
 /// the including file's folder.
 fn include_id(target: &str, dir: &str) -> Option<String> {
+    let target = before_comment(target);
     if let Some(inner) = target.strip_prefix('<').and_then(|t| t.strip_suffix('>')) {
         let (ns, path) = inner.split_once(':').unwrap_or(("minecraft", inner));
         return Some(format!("{ns}:shaders/include/{path}"));
@@ -1190,6 +1204,21 @@ mod tests {
         finish: "gl_Position.z = 0.5 * gl_Position.w;",
         vertex_id: "hz_vertex_id()",
     };
+
+    /// shaderc reads `#include <...> // note`, so vanilla does too.
+    #[test]
+    fn an_include_may_have_a_comment_after_it() {
+        for line in [
+            "#include <minecraft:projection.glsl> // note",
+            "#include <minecraft:projection.glsl>\t/* note */",
+            "#moj_import <minecraft:projection.glsl> // note",
+        ] {
+            let out = expand(line, "minecraft:shaders/core/", &include).unwrap();
+            assert!(out.contains("mat4 ProjMat"), "{line}");
+        }
+        let line = "#include <minecraft:projection.glsl> junk";
+        assert!(expand(line, "minecraft:shaders/core/", &include).is_err());
+    }
 
     /// 26.3's `text.vsh` and `text.fsh` in shape: `#include`, explicit locations, an extension.
     const VANILLA_VSH: &str = "#version 330\n#extension GL_ARB_separate_shader_objects : require\n\
