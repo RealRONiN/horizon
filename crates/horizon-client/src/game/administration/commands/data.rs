@@ -584,10 +584,10 @@ impl Game<'_> {
                     "id",
                     Tag::String(resident.kind.id.as_str().into()),
                 );
-                let mut new = entity_nbt::mob_from_nbt(
+                let mut new = entity_nbt::reload_mob_from_nbt(
                     &tag,
                     self.res.mob_types(),
-                    id,
+                    resident,
                     Some(self.pack.assets.registry),
                 )
                 .ok_or_else(stale)?;

@@ -1904,19 +1904,15 @@ impl Game<'_> {
             if live.built().is_none() && live.unbuilt_names(attribute) {
                 self.live_attribute_base(t, attribute)?;
             }
-            if let Some(live) = live.built()
-                && let Some(key) = live.key(attribute)
-                && let Some(handle) = live.lookup(Some(&key))
-            {
-                let source = live.instance(&handle).ok()?;
-                self.cmds
-                    .attributes
-                    .get_mut(&t)?
-                    .edit(key.attribute(), |value, observer| {
-                        value.replace_from(source, observer)
-                    })?
-                    .ok()?;
-            }
+            let source = live.built().and_then(|map| {
+                let handle = map.lookup(Some(&map.key(attribute)?))?;
+                map.instance(&handle).ok()
+            });
+            let key = self.motion.attributes.id(attribute)?;
+            self.cmds
+                .attributes
+                .get_mut(&t)?
+                .cache_instance(key, source);
         }
         self.cmds.attributes.get_mut(&t)
     }
