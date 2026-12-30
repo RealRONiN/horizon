@@ -1958,15 +1958,6 @@ impl Game<'_> {
         };
         let catalog = self.motion.attributes.clone();
         let key = catalog.id(attribute).ok_or_else(no_attribute)?;
-        // A mob's max_absorption counts its Absorption effect's modifier.
-        let absorption_bonus = match target {
-            Target::Mob(mob) if attribute == "minecraft:max_absorption" => self
-                .mobs
-                .iter()
-                .find(|m| m.id == mob)
-                .map(|m| horizon_client::mobs::armor::absorption_bonus(&m.extra.effects)),
-            _ => None,
-        };
         let gear = match target {
             Target::Mob(mob) => self.mobs.iter().find(|m| m.id == mob).map(|m| {
                 let enchantments = &self.stations().enchantments;
@@ -2029,12 +2020,7 @@ impl Game<'_> {
         let (message, args, result) = match id {
             "attribute.get" | "attribute.base.get" => {
                 let seen = worn.as_mut().unwrap_or(map);
-                let v = if id == "attribute.get"
-                    && let Some(bonus) = absorption_bonus
-                {
-                    horizon_client::mobs::armor::max_absorption_of(&*seen, 0.0, bonus)
-                        .ok_or_else(no_attribute)?
-                } else if let Some(v) = if id == "attribute.get" {
+                let v = if let Some(v) = if id == "attribute.get" {
                     live_value
                 } else {
                     live_base

@@ -1,18 +1,21 @@
 //! Effective mob armor and toughness at the damage boundary.
-use super::Mob;
+pub(super) mod absorption;
+mod maps;
 use super::finalize::{self, Attr};
-use horizon_client_core::nbt_value::{float, text};
-use horizon_core::nbt::Tag;
+use super::{Mob, Species};
 use horizon_world::attribute_map::ValueKind;
 use horizon_world::attributes::entity::{Catalog, EntityAttributes};
-use horizon_world::attributes::{Instance, Observer, Operation, Packed};
+use horizon_world::attributes::{Instance, Observer};
+pub use maps::{
+    ATTRIBUTES, ensure_map, ensure_pending, equipment_changed, load, restore_operations,
+};
 use std::convert::Infallible;
 use std::sync::Arc;
 
 /// Restore saved shulker armor at admission and after invalidating writes,
 /// before damage can read it without an attribute query or equipment tick.
 pub fn prepare(mob: &Mob, catalog: &Arc<Catalog>) {
-    if mob.species() == super::Species::Shulker {
+    if mob.species() == Species::Shulker {
         mob.extra
             .live
             .read(
@@ -29,135 +32,6 @@ pub fn prepare(mob: &Mob, catalog: &Arc<Catalog>) {
             )
             .expect("a shulker has an armor attribute");
     }
-}
-
-/// Attributes shared by commands, damage, absorption and travel.
-pub const ATTRIBUTES: [&str; 4] = [
-    "minecraft:armor",
-    "minecraft:armor_toughness",
-    "minecraft:max_absorption",
-    "minecraft:friction_modifier",
-];
-
-/// Commands and admission share the same lazy map. A sulfur cube's first
-/// query can precede its first body tick, so seed its other attributes here.
-pub fn ensure_map<'a>(
-    mob: &'a mut Mob,
-    catalog: &Arc<Catalog>,
-) -> Option<&'a mut EntityAttributes> {
-    if mob.extra.armor_attributes.is_none() {
-        let mut map = catalog.create(&mob.kind.id)?;
-        if mob.species() == super::Species::SulfurCube {
-            super::sulfur_cube::seed_saved_attributes(&mut map, mob);
-        }
-        mob.extra.armor_attributes = Some(Box::new(map));
-    }
-    mob.extra.armor_attributes.as_deref_mut()
-}
-
-/// `AttributeMap.apply` loads the saved entries into the existing
-/// map. A fresh spawn or save gets a map only if it names one of these attributes.
-pub fn load(mob: &mut Mob, catalog: &Arc<Catalog>, tag: &mut Tag) {
-    let reloading = mob.extra.armor_attributes.is_some();
-    if let Some(Tag::List(entries)) = tag.get_mut("attributes") {
-        let mut retained = [false; ATTRIBUTES.len()];
-        entries.retain(|entry| {
-            let Some(id) = text(entry.get("id")) else {
-                return true;
-            };
-            let path = id.strip_prefix(':').unwrap_or(&id);
-            let Some((index, name)) = ATTRIBUTES
-                .into_iter()
-                .enumerate()
-                .find(|(_, name)| *name == id || name.strip_prefix("minecraft:") == Some(path))
-            else {
-                return true;
-            };
-            let Some(key) = catalog.id(name) else {
-                return true;
-            };
-            let Some(map) = ensure_map(mob, catalog) else {
-                return true;
-            };
-            let packed = Packed {
-                base: crate::living_attributes::loaded_base(
-                    name,
-                    catalog.attribute(key).definition,
-                    float(entry.get("base")).unwrap_or(0.0),
-                ),
-                modifiers: crate::living_attributes::saved_modifiers(entry),
-            };
-            let Some(Ok(())) = map.edit(key, |a, o| a.apply(&packed, o)) else {
-                return true;
-            };
-            if name == "minecraft:max_absorption" {
-                finalize::mark_max_absorption_dirty(mob);
-            }
-            // Keep the first canonical entry's place in the retained tag. The
-            // save will replace it with the merged instance, or append a new one.
-            name == id && !std::mem::replace(&mut retained[index], true)
-        });
-    }
-    if let Some(map) = mob.extra.armor_attributes.take() {
-        merge_loaded(mob, &map, reloading);
-        mob.extra.armor_attributes = Some(map);
-    }
-}
-
-/// `AttributeMap.pack` keeps only the permanent entries. Copy the full
-/// instance with `AttributeInstance.replaceFrom` for an in-place reload,
-/// including operations that still affect the value but will not be saved.
-fn merge_loaded(mob: &mut Mob, map: &EntityAttributes, reloading: bool) {
-    let mut live = std::mem::take(&mut mob.extra.live);
-    for name in ATTRIBUTES {
-        let Some(value) = map.catalog().id(name).and_then(|key| map.instance(key)) else {
-            continue;
-        };
-        if name == "minecraft:armor" && mob.species() != super::Species::SulfurCube {
-            finalize::set_base(mob, Attr::Armor, value.base_value());
-            for modifier in value.permanent_modifiers() {
-                let op = match modifier.operation() {
-                    Operation::AddValue => finalize::Op::AddValue,
-                    Operation::AddMultipliedBase => finalize::Op::AddMultipliedBase,
-                    Operation::AddMultipliedTotal => finalize::Op::AddMultipliedTotal,
-                };
-                finalize::add_modifier(
-                    mob,
-                    Attr::Armor,
-                    modifier.id().to_owned(),
-                    modifier.amount(),
-                    op,
-                );
-            }
-        } else {
-            live.remember_instance(name, value);
-        }
-        if !reloading && live.built().is_none() {
-            continue;
-        }
-        let worn = live.has_worn();
-        live.edit(
-            map.catalog(),
-            &mob.kind.id,
-            name,
-            false,
-            || {
-                crate::entity_nbt::attribute_entries(mob)
-                    .into_iter()
-                    .map(|(_, entry)| entry)
-                    .collect()
-            },
-            |a, o| {
-                // Apply over retained equipment, keeping its transient modifiers.
-                if worn {
-                    a.apply(&value.pack(), o)
-                } else {
-                    a.replace_from(value, o)
-                }
-            },
-        );
-    }
-    mob.extra.live = live;
 }
 
 struct Calculation;
@@ -255,7 +129,7 @@ pub fn values(mob: &Mob) -> (f32, f32) {
     // Construction and species-specific changes (a cube's size, a shulker's
     // cover) also write the store directly. A sulfur cube's armor stays on
     // its own map.
-    let armor = if modelled_armor && mob.species() != super::Species::SulfurCube {
+    let armor = if modelled_armor && mob.species() != Species::SulfurCube {
         finalize::value(mob, Attr::Armor)
     } else {
         effective(map, "minecraft:armor", armor_base, 0.0)
@@ -269,39 +143,9 @@ pub fn values(mob: &Mob) -> (f32, f32) {
     (armor.floor() as i32 as f32, toughness as f32)
 }
 
-/// Absorption's `max_absorption` modifier (`MobEffects.ABSORPTION`:
-/// +4 per level, `ADD_VALUE`) for the effects a mob has.
-pub fn absorption_bonus(effects: &[super::StoredEffect]) -> f64 {
-    effects
-        .iter()
-        .find(|e| e.id == "minecraft:absorption")
-        .map_or(0.0, |e| 4.0 * f64::from(e.amplifier + 1))
-}
-/// `getMaxAbsorption` from a mob's attribute map (its base and explicit
-/// modifiers, `/attribute` keeps them there) and the Absorption effect's
-/// `ADD_VALUE` modifier. `AttributeInstance.calculateValue` sums `ADD_VALUE`
-/// into the base before the multiplying operations, so the effect counts in
-/// that phase; the stored base and modifiers are not changed.
-/// None for a catalog without the attribute.
-pub fn max_absorption_of(map: &EntityAttributes, default: f64, bonus: f64) -> Option<f64> {
-    effective(Some(map), "minecraft:max_absorption", default, bonus)
-}
-/// A mob's `getMaxAbsorption` (see [`max_absorption_of`]).
+/// A mob's effective maximum absorption, including active modifiers.
 pub fn max_absorption(mob: &Mob) -> f32 {
-    let default = mob
-        .kind
-        .attributes
-        .get("minecraft:max_absorption")
-        .copied()
-        .unwrap_or(0.0);
-    let bonus = absorption_bonus(&mob.extra.effects);
-    let map = mob.extra.armor_attributes.as_deref();
-    map.and_then(|map| max_absorption_of(map, default, bonus))
-        .unwrap_or_else(|| {
-            mob.kind
-                .attribute_bounds
-                .sanitize_max_absorption(default + bonus)
-        }) as f32
+    absorption::maximum(mob)
 }
 
 /// Jump Boost's `safe_fall_distance` modifier (`MobEffects.JUMP_BOOST`:
@@ -587,18 +431,26 @@ mod tests {
                     &mut Calculation,
                 )
                 .unwrap();
-            let got = max_absorption_of(&map, 0.0, bonus).unwrap();
+            let (mut mob, _) = pig(0.0, 0.0);
+            mob.extra.live.invalidate();
+            let before = map.value(key).unwrap();
+            mob.extra.armor_attributes = Some(Box::new(map));
+            mob.add_effect("absorption", 600, (bonus / 4.0) as i32 - 1);
+            let got = f64::from(max_absorption(&mob));
             assert_eq!(got, with_effect.value(), "base {base}");
             assert_eq!(got, java, "base {base}: the pinned Java value");
             assert_eq!(
-                map.base_value(key).unwrap(),
+                mob.extra
+                    .armor_attributes
+                    .as_ref()
+                    .unwrap()
+                    .base_value(key)
+                    .unwrap(),
                 base,
                 "the stored base is unchanged"
             );
-            assert_eq!(
-                max_absorption_of(&map, 0.0, 0.0).unwrap(),
-                map.value(key).unwrap()
-            );
+            mob.retain_effects(|_| false);
+            assert_eq!(f64::from(max_absorption(&mob)), before);
         }
         // No map yet: the type default with the bonus, in the bounds its
         // type took from the catalog.

@@ -175,20 +175,6 @@ fn packed_entry(name: &str, instance: &Instance, modifiers: bool) -> Tag {
     Tag::compound(entry)
 }
 
-/// `AttributeMap.apply` of a saved `attributes` list: each known attribute
-/// takes its saved base and permanent modifiers; unknown ones are skipped.
-pub fn apply_saved(attributes: &mut Live, saved: Option<&Tag>) -> Result<()> {
-    let Some(Tag::List(list)) = saved else {
-        return Ok(());
-    };
-    apply_entries(attributes, list, BaseSource::Saved)
-}
-
-enum BaseSource {
-    Saved,
-    Live,
-}
-
 /// The permanent modifiers decoded by `AttributeModifier.CODEC`.
 pub(crate) fn saved_modifiers(entry: &Tag) -> Vec<Modifier> {
     match entry.get("modifiers") {
@@ -206,6 +192,20 @@ pub(crate) fn saved_modifiers(entry: &Tag) -> Vec<Modifier> {
             .collect(),
         _ => Vec::new(),
     }
+}
+
+/// `AttributeMap.apply` of a saved `attributes` list: each known attribute
+/// takes its saved base and permanent modifiers; unknown ones are skipped.
+pub fn apply_saved(attributes: &mut Live, saved: Option<&Tag>) -> Result<()> {
+    let Some(Tag::List(list)) = saved else {
+        return Ok(());
+    };
+    apply_entries(attributes, list, BaseSource::Saved)
+}
+
+enum BaseSource {
+    Saved,
+    Live,
 }
 
 fn apply_entries(attributes: &mut Live, list: &[Tag], source: BaseSource) -> Result<()> {
@@ -391,8 +391,18 @@ impl LivingAttributes {
     /// entries for that attribute. The next lazy rebuild takes the merged one.
     pub(crate) fn remember_instance(&mut self, name: &str, value: &Instance) {
         let mut saved = self.saved.take().map(Vec::from).unwrap_or_default();
-        saved.retain(|entry| text(entry.get("id")).as_deref() != Some(name));
-        saved.push(packed_entry(name, value, true));
+        let mut replacement = Some(packed_entry(name, value, true));
+        saved.retain_mut(|entry| {
+            if text(entry.get("id")).as_deref() != Some(name) {
+                return true;
+            }
+            let Some(first) = replacement.take() else {
+                return false;
+            };
+            *entry = first;
+            true
+        });
+        saved.extend(replacement);
         self.saved = Some(saved.into_boxed_slice());
     }
 
@@ -720,7 +730,7 @@ impl LivingAttributes {
         items: &Items,
         enchantments: &Enchantments,
         seed: impl FnOnce() -> Vec<Tag>,
-    ) -> Result<()> {
+    ) -> Result<EquipmentChanges> {
         let item = |slot: usize| equipment.get(slot);
         let mut changed = 0u8;
         for slot in 0..8 {
@@ -735,8 +745,9 @@ impl LivingAttributes {
             }
         }
         if changed == 0 {
-            return Ok(());
+            return Ok(EquipmentChanges::default());
         }
+        let mut absorption = false;
         let mut seed = Some(seed);
         let mut worn = self.worn.take().unwrap_or_default();
         // `stopLocationBasedEffects`: the old items' modifiers go first.
@@ -748,7 +759,7 @@ impl LivingAttributes {
                 worn[slot] = None;
                 continue;
             };
-            apply_item(map, &old, slot, items, enchantments, false)?;
+            absorption |= apply_item(map, &old, slot, items, enchantments, false)?;
         }
         for slot in 0..8 {
             if changed & (1 << slot) == 0 {
@@ -775,11 +786,14 @@ impl LivingAttributes {
                 self.map.get_or_init(|| Box::new(built));
             }
             if let Some(map) = self.map.get_mut() {
-                apply_item(map, new, slot, items, enchantments, true)?;
+                absorption |= apply_item(map, new, slot, items, enchantments, true)?;
             }
         }
         self.worn = Some(worn);
-        Ok(())
+        Ok(EquipmentChanges {
+            changed: true,
+            absorption,
+        })
     }
 
     /// Writes what the map and the loaded entries say into a saved
@@ -804,6 +818,14 @@ impl LivingAttributes {
     }
 }
 
+/// Whether the equipment pass swapped any stacks and whether it
+/// changed a modifier of the maximum absorption attribute.
+#[derive(Default)]
+pub struct EquipmentChanges {
+    pub changed: bool,
+    pub absorption: bool,
+}
+
 /// `ItemStack.forEachModifier(EquipmentSlot, ...)` of `stack` worn in `slot`,
 /// each modifier put in the map (or, with `present` false, taken out).
 fn apply_item(
@@ -813,7 +835,8 @@ fn apply_item(
     items: &Items,
     enchantments: &Enchantments,
     present: bool,
-) -> Result<()> {
+) -> Result<bool> {
+    let mut absorption = false;
     let slot_name = horizon_items::equipment::SLOT_NAMES[slot];
     for horizon_items::item_data::ModifierRow {
         attribute,
@@ -825,6 +848,7 @@ fn apply_item(
     } in crate::item_attributes::attribute_modifiers(stack, items).iter()
     {
         if modifier_applies_covered(group, coverage.as_ref(), slot_name) {
+            absorption |= attribute == "minecraft:max_absorption";
             set_modifier(map, attribute, id, *amount, operation, present)?;
         }
     }
@@ -836,6 +860,7 @@ fn apply_item(
     // mob this way (horizon-rust/horizon#20780).
     for row in enchantments.modifier_rows(stack) {
         if modifier_applies(&row.slot, slot_name) {
+            absorption |= row.attribute == "minecraft:max_absorption";
             let id = format!("{}/{slot_name}", row.id);
             set_modifier(
                 map,
@@ -847,7 +872,7 @@ fn apply_item(
             )?;
         }
     }
-    Ok(())
+    Ok(absorption)
 }
 
 #[cfg(test)]

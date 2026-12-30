@@ -5632,15 +5632,15 @@ impl Mob {
             self.extra.effects.push(stored);
             self.bump_effects_revision();
         }
+        if changed {
+            // LivingEntity.onEffectAdded, onEffectUpdated.
+            finalize::add_effect_modifiers(self, effect, stored.amplifier);
+        }
         if effect == "minecraft:absorption" {
             self.absorption = self
                 .absorption
                 .max(4.0 * (amplifier + 1) as f32)
                 .clamp(0.0, armor::max_absorption(self));
-        }
-        if changed {
-            // LivingEntity.onEffectAdded, onEffectUpdated.
-            finalize::add_effect_modifiers(self, effect, stored.amplifier);
         }
         if changed && effect == "minecraft:health_boost" {
             finalize::health_boost_changed(self);
