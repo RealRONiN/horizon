@@ -604,7 +604,12 @@ impl Game<'_> {
                         },
                         other => other,
                     };
+                    // The live instance already took this write. Rebuilding
+                    // it from the mirror would discard earlier operations
+                    // retained by AttributeInstance.apply after a /data edit.
+                    let live = std::mem::take(&mut m.extra.live);
                     write_own_attribute(m, Attr::Armor, mirror);
+                    m.extra.live = live;
                 }
                 Some(done)
             }

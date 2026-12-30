@@ -189,26 +189,31 @@ enum BaseSource {
     Live,
 }
 
+/// The permanent modifiers decoded by `AttributeModifier.CODEC`.
+pub(crate) fn saved_modifiers(entry: &Tag) -> Vec<Modifier> {
+    match entry.get("modifiers") {
+        Some(Tag::List(l)) => l
+            .iter()
+            .filter_map(|m| {
+                let operation = match text(m.get("operation"))?.as_str() {
+                    "add_value" => Operation::AddValue,
+                    "add_multiplied_base" => Operation::AddMultipliedBase,
+                    "add_multiplied_total" => Operation::AddMultipliedTotal,
+                    _ => return None,
+                };
+                Modifier::new(&text(m.get("id"))?, float(m.get("amount"))?, operation).ok()
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 fn apply_entries(attributes: &mut Live, list: &[Tag], source: BaseSource) -> Result<()> {
     for entry in list {
         let Some(key) = text(entry.get("id")).and_then(|id| attributes.key(&id)) else {
             continue;
         };
-        let modifiers = match entry.get("modifiers") {
-            Some(Tag::List(l)) => l
-                .iter()
-                .filter_map(|m| {
-                    let operation = match text(m.get("operation"))?.as_str() {
-                        "add_value" => Operation::AddValue,
-                        "add_multiplied_base" => Operation::AddMultipliedBase,
-                        "add_multiplied_total" => Operation::AddMultipliedTotal,
-                        _ => return None,
-                    };
-                    Modifier::new(&text(m.get("id"))?, float(m.get("amount"))?, operation).ok()
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
+        let modifiers = saved_modifiers(entry);
         let base = float(entry.get("base")).unwrap_or(0.0);
         let base = match source {
             BaseSource::Saved => {
@@ -380,6 +385,15 @@ impl LivingAttributes {
     pub fn invalidate(&mut self) {
         self.map.take();
         self.worn = None;
+    }
+
+    /// One saved instance per id, including when a load applied several
+    /// entries for that attribute. The next lazy rebuild takes the merged one.
+    pub(crate) fn remember_instance(&mut self, name: &str, value: &Instance) {
+        let mut saved = self.saved.take().map(Vec::from).unwrap_or_default();
+        saved.retain(|entry| text(entry.get("id")).as_deref() != Some(name));
+        saved.push(packed_entry(name, value, true));
+        self.saved = Some(saved.into_boxed_slice());
     }
 
     /// The loaded `attributes` entry kept for `name`, if one was kept: its

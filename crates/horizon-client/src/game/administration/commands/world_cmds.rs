@@ -1875,21 +1875,11 @@ impl Game<'_> {
         attribute: &str,
     ) -> Option<&mut horizon_world::attributes::entity::EntityAttributes> {
         if let Target::Mob(id) = t
-            && (matches!(
-                attribute,
-                "minecraft:armor"
-                    | "minecraft:armor_toughness"
-                    | "minecraft:max_absorption"
-                    // `LivingEntity.travelInAir` reads it every tick.
-                    | "minecraft:friction_modifier"
-            ) || self.sulfur_archetype_attribute(t, attribute))
+            && (horizon_client::mobs::armor::ATTRIBUTES.contains(&attribute)
+                || self.sulfur_archetype_attribute(t, attribute))
         {
             let mob = self.mobs.iter_mut().find(|m| m.id == id)?;
-            if mob.extra.armor_attributes.is_none() {
-                mob.extra.armor_attributes =
-                    self.motion.attributes.create(&mob.kind.id).map(Box::new);
-            }
-            return mob.extra.armor_attributes.as_deref_mut();
+            return horizon_client::mobs::armor::ensure_map(mob, &self.motion.attributes);
         }
         if !self.cmds.attributes.contains_key(&t) {
             let ty = self.target_type(t);

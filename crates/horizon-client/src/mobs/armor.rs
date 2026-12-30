@@ -1,9 +1,11 @@
 //! Effective mob armor and toughness at the damage boundary.
 use super::Mob;
 use super::finalize::{self, Attr};
+use horizon_client_core::nbt_value::{float, text};
+use horizon_core::nbt::Tag;
 use horizon_world::attribute_map::ValueKind;
 use horizon_world::attributes::entity::{Catalog, EntityAttributes};
-use horizon_world::attributes::{Instance, Observer};
+use horizon_world::attributes::{Instance, Observer, Operation, Packed};
 use std::convert::Infallible;
 use std::sync::Arc;
 
@@ -27,6 +29,135 @@ pub fn prepare(mob: &Mob, catalog: &Arc<Catalog>) {
             )
             .expect("a shulker has an armor attribute");
     }
+}
+
+/// Attributes shared by commands, damage, absorption and travel.
+pub const ATTRIBUTES: [&str; 4] = [
+    "minecraft:armor",
+    "minecraft:armor_toughness",
+    "minecraft:max_absorption",
+    "minecraft:friction_modifier",
+];
+
+/// Commands and admission share the same lazy map. A sulfur cube's first
+/// query can precede its first body tick, so seed its other attributes here.
+pub fn ensure_map<'a>(
+    mob: &'a mut Mob,
+    catalog: &Arc<Catalog>,
+) -> Option<&'a mut EntityAttributes> {
+    if mob.extra.armor_attributes.is_none() {
+        let mut map = catalog.create(&mob.kind.id)?;
+        if mob.species() == super::Species::SulfurCube {
+            super::sulfur_cube::seed_saved_attributes(&mut map, mob);
+        }
+        mob.extra.armor_attributes = Some(Box::new(map));
+    }
+    mob.extra.armor_attributes.as_deref_mut()
+}
+
+/// `AttributeMap.apply` loads the saved entries into the existing
+/// map. A fresh spawn or save gets a map only if it names one of these attributes.
+pub fn load(mob: &mut Mob, catalog: &Arc<Catalog>, tag: &mut Tag) {
+    let reloading = mob.extra.armor_attributes.is_some();
+    if let Some(Tag::List(entries)) = tag.get_mut("attributes") {
+        let mut retained = [false; ATTRIBUTES.len()];
+        entries.retain(|entry| {
+            let Some(id) = text(entry.get("id")) else {
+                return true;
+            };
+            let path = id.strip_prefix(':').unwrap_or(&id);
+            let Some((index, name)) = ATTRIBUTES
+                .into_iter()
+                .enumerate()
+                .find(|(_, name)| *name == id || name.strip_prefix("minecraft:") == Some(path))
+            else {
+                return true;
+            };
+            let Some(key) = catalog.id(name) else {
+                return true;
+            };
+            let Some(map) = ensure_map(mob, catalog) else {
+                return true;
+            };
+            let packed = Packed {
+                base: crate::living_attributes::loaded_base(
+                    name,
+                    catalog.attribute(key).definition,
+                    float(entry.get("base")).unwrap_or(0.0),
+                ),
+                modifiers: crate::living_attributes::saved_modifiers(entry),
+            };
+            let Some(Ok(())) = map.edit(key, |a, o| a.apply(&packed, o)) else {
+                return true;
+            };
+            if name == "minecraft:max_absorption" {
+                finalize::mark_max_absorption_dirty(mob);
+            }
+            // Keep the first canonical entry's place in the retained tag. The
+            // save will replace it with the merged instance, or append a new one.
+            name == id && !std::mem::replace(&mut retained[index], true)
+        });
+    }
+    if let Some(map) = mob.extra.armor_attributes.take() {
+        merge_loaded(mob, &map, reloading);
+        mob.extra.armor_attributes = Some(map);
+    }
+}
+
+/// `AttributeMap.pack` keeps only the permanent entries. Copy the full
+/// instance with `AttributeInstance.replaceFrom` for an in-place reload,
+/// including operations that still affect the value but will not be saved.
+fn merge_loaded(mob: &mut Mob, map: &EntityAttributes, reloading: bool) {
+    let mut live = std::mem::take(&mut mob.extra.live);
+    for name in ATTRIBUTES {
+        let Some(value) = map.catalog().id(name).and_then(|key| map.instance(key)) else {
+            continue;
+        };
+        if name == "minecraft:armor" && mob.species() != super::Species::SulfurCube {
+            finalize::set_base(mob, Attr::Armor, value.base_value());
+            for modifier in value.permanent_modifiers() {
+                let op = match modifier.operation() {
+                    Operation::AddValue => finalize::Op::AddValue,
+                    Operation::AddMultipliedBase => finalize::Op::AddMultipliedBase,
+                    Operation::AddMultipliedTotal => finalize::Op::AddMultipliedTotal,
+                };
+                finalize::add_modifier(
+                    mob,
+                    Attr::Armor,
+                    modifier.id().to_owned(),
+                    modifier.amount(),
+                    op,
+                );
+            }
+        } else {
+            live.remember_instance(name, value);
+        }
+        if !reloading && live.built().is_none() {
+            continue;
+        }
+        let worn = live.has_worn();
+        live.edit(
+            map.catalog(),
+            &mob.kind.id,
+            name,
+            false,
+            || {
+                crate::entity_nbt::attribute_entries(mob)
+                    .into_iter()
+                    .map(|(_, entry)| entry)
+                    .collect()
+            },
+            |a, o| {
+                // Apply over retained equipment, keeping its transient modifiers.
+                if worn {
+                    a.apply(&value.pack(), o)
+                } else {
+                    a.replace_from(value, o)
+                }
+            },
+        );
+    }
+    mob.extra.live = live;
 }
 
 struct Calculation;
@@ -121,11 +252,9 @@ pub fn values(mob: &Mob) -> (f32, f32) {
             || s.modifiers.iter().any(|x| x.attr == Attr::Armor)
             || s.transient.iter().any(|x| x.attr == Attr::Armor)
     });
-    // With a store entry the store answers: the command map holds only the
-    // type's defaults and the writes made on it, so it would miss a loaded
-    // base's permanent modifiers (and a cube's size, a shulker's cover)
-    // whenever a mirrored write invalidated the live map. A sulfur cube's
-    // armor stays on its own map.
+    // Construction and species-specific changes (a cube's size, a shulker's
+    // cover) also write the store directly. A sulfur cube's armor stays on
+    // its own map.
     let armor = if modelled_armor && mob.species() != super::Species::SulfurCube {
         finalize::value(mob, Attr::Armor)
     } else {

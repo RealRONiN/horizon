@@ -650,6 +650,7 @@ impl Game<'_> {
             // `Shulker.finalizeSpawn` ends in yaw 0 here as on the other spawn paths.
             horizon_client::mobs::shulker::finalize_spawn(&mut m);
         }
+        horizon_client::mobs::armor::load(&mut m, &self.motion.attributes, &mut tag);
         horizon_client::mobs::armor::prepare(&m, &self.motion.attributes);
         let id = m.id;
         // PersistentEntitySectionManager.addEntityUuid refuses residency, not
