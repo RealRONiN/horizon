@@ -7409,7 +7409,7 @@ impl Renderer {
     }
     /// DXGI can lose the swapchain even on a resize. Never acquire from
     /// that surface until a configure succeeds (#31915).
-    pub fn surface_unconfigured(&self) -> bool {
+    pub fn surface_needs_configure(&self) -> bool {
         self.surface_unconfigured
     }
 

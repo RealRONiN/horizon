@@ -412,7 +412,7 @@ impl Loading {
             && std::env::var("HORIZON_TEST_LOSE_DEVICE").as_deref() == Ok("1");
         let failed_surface = cfg!(windows)
             && (exclusive || self.device_recoveries > 0)
-            && renderer.surface_unconfigured();
+            && renderer.surface_needs_configure();
         if !force_loss && !renderer.device_lost() && !failed_surface {
             return Ok(());
         }
@@ -504,7 +504,7 @@ impl Loading {
             let mut renderer = build(self, window, api)?;
             // VSync can reconfigure the swapchain after device selection.
             renderer.set_present_mode(self.settings.vsync, self.settings.horizon.present_mode);
-            if cfg!(windows) && (renderer.surface_unconfigured() || renderer.device_lost()) {
+            if cfg!(windows) && (renderer.surface_needs_configure() || renderer.device_lost()) {
                 return Err("the recovered graphics device cannot present to the window".into());
             }
             Ok(renderer)
