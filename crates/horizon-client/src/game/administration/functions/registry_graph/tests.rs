@@ -13,7 +13,8 @@ fn truth() -> Value {
 
 #[test]
 fn environment_providers_are_checked_in_the_numeric_context_of_nested_loot() {
-    let mut fields = fields::Fields::new(Registries::default());
+    let mut graph = Graph::default();
+    let key = Key::element(Registry::Modifier, "p:change".into());
     let attribute = |id: &str| json!({"type":"environment_attribute", "attribute":id});
     let from_float = |v: Value| json!({"type":"from_float", "input":v});
     for (count, valid) in [
@@ -26,8 +27,8 @@ fn environment_providers_are_checked_in_the_numeric_context_of_nested_loot() {
         (from_float(json!({"type":"environment_attribute"})), false),
     ] {
         let modifier = json!({"type":"set_count", "count":count});
-        let checked = fields::references(&modifier, Registry::Modifier, &mut fields, &mut vec![]);
-        assert_eq!(checked.is_ok(), valid, "{modifier}");
+        graph.values.insert(key.clone(), modifier.clone());
+        assert_eq!(graph.validate().is_ok(), valid, "{modifier}");
     }
 }
 

@@ -820,7 +820,7 @@ impl Graph {
                     key.registry.directory(),
                 ));
             }
-            let (references, origin) = match references {
+            let references = match references {
                 Ok(references) => references,
                 Err(problems) => {
                     faulty.insert(key.clone(), problems.join("; "));
@@ -872,7 +872,7 @@ impl Graph {
                 });
             }
             graph.insert(key.clone(), edges);
-            if let Some(path) = origin {
+            if let Some(path) = self.fields.origin.take() {
                 origins.insert(key.clone(), path);
             }
         }

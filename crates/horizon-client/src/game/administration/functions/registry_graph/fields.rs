@@ -37,13 +37,13 @@ pub(super) fn references<'a>(
     registry: Registry,
     visitor: &'a mut Fields,
     warnings: &mut Vec<(String, String)>,
-) -> Result<(std::vec::Drain<'a, Reference>, Option<String>), Vec<String>> {
+) -> Result<std::vec::Drain<'a, Reference>, Vec<String>> {
     visitor.follow = true;
     visitor.origin = None;
     visitor.value(value, registry, "");
     warnings.append(&mut visitor.warnings);
     if visitor.errors.is_empty() {
-        Ok((visitor.references.drain(..), visitor.origin.take()))
+        Ok(visitor.references.drain(..))
     } else {
         visitor.references.clear();
         Err(std::mem::take(&mut visitor.errors))
@@ -54,14 +54,14 @@ pub(super) fn references<'a>(
 /// and reusing its reference buffer across entries.
 #[derive(Default)]
 pub(super) struct Fields {
+    /// First provider in the current entry whose validation requires an ORIGIN.
+    pub(super) origin: Option<String>,
     registries: Option<Registries>,
     references: Vec<Reference>,
     errors: Vec<String>,
     /// What vanilla refuses and Horizon only warns of, as `(path, problem)`.
     warnings: Vec<(String, String)>,
     follow: bool,
-    /// The first provider here whose validation requires an ORIGIN.
-    origin: Option<String>,
 }
 
 impl Fields {
