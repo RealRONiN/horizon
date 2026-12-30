@@ -403,17 +403,24 @@ fn expand_mapped(
     Ok(out.text)
 }
 
-/// An `#include`'s `<...>` or `"..."` without a comment after it, which
+/// An `#include`'s `<...>` or `"..."` without the comments after it, which
 /// shaderc allows. Anything else after it is left in place and refused.
 pub(crate) fn before_comment(target: &str) -> &str {
     let close = if target.starts_with('<') { '>' } else { '"' };
     let Some(end) = target.get(1..).and_then(|t| t.find(close)) else {
         return target;
     };
-    let (name, rest) = target.split_at(end + 2);
-    let rest = rest.trim_start();
-    let comment = rest.starts_with("//") || (rest.starts_with("/*") && rest.ends_with("*/"));
-    if comment { name } else { target }
+    let (name, mut rest) = target.split_at(end + 2);
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() || rest.starts_with("//") {
+            return name;
+        }
+        match rest.strip_prefix("/*").and_then(|r| r.split_once("*/")) {
+            Some((_, after)) => rest = after,
+            None => return target,
+        }
+    }
 }
 
 /// `<ns:path>` under `shaders/include` (`minecraft` when there's no namespace), or `"path"` from
@@ -1212,12 +1219,22 @@ mod tests {
             "#include <minecraft:projection.glsl> // note",
             "#include <minecraft:projection.glsl>\t/* note */",
             "#moj_import <minecraft:projection.glsl> // note",
+            "#include <minecraft:projection.glsl> /* a */ // b",
+            "#include <minecraft:projection.glsl> /* a */ /* b */",
         ] {
             let out = expand(line, "minecraft:shaders/core/", &include).unwrap();
             assert!(out.contains("mat4 ProjMat"), "{line}");
         }
-        let line = "#include <minecraft:projection.glsl> junk";
-        assert!(expand(line, "minecraft:shaders/core/", &include).is_err());
+        for line in [
+            "#include <minecraft:projection.glsl> junk",
+            "#include <minecraft:projection.glsl> /* a */ junk /* b */",
+            "#include <minecraft:projection.glsl> /* open",
+        ] {
+            assert!(
+                expand(line, "minecraft:shaders/core/", &include).is_err(),
+                "{line}"
+            );
+        }
     }
 
     /// 26.3's `text.vsh` and `text.fsh` in shape: `#include`, explicit locations, an extension.
